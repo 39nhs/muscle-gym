@@ -40,7 +40,7 @@ LIFTS = SQUATS + ("deadlift", "deadlift_floor")
 FLOOR_BAR = 0.205          # 바닥 데드리프트 과제: 손(바 중심) − 뒤꿈치 높이 m (원판 반지름 22.5 cm − 뒤꿈치 ~2 cm)
 SIDES = ("_r", "_l")
 N_MID = 3                 # 위·아래 키프레임 사이에 넣는 '발 고정' 중간 키프레임 수
-SHIN_HALF = 0.045         # 정강이 앞면까지 (정강뼈 중심선 기준, 피부 포함) m
+SHIN_HALF = 0.030         # 정강이 앞면까지 (발목·무릎 관절 중심선 기준 정강뼈 앞 모서리 ~2.5–3 cm, 피부 포함) m — 예전 4.5 cm 는 과함
 BAR_R = 0.0145            # 바벨 봉 반지름 m
 
 
@@ -73,6 +73,10 @@ def knobs_for(key: str, geom=(17.0, 5.0), tempo=False, extra=True) -> list:
                 out.append(Knob("heel", "뒤꿈치 높이 (역도화·원판 받침)", 0.0, 3.0, 0.0, "cm", 1.0))
             if key == "back_squat":
                 out.append(Knob("bar", "바 위치 (0 하이바 → 로우바, 등에서 아래로)", 0.0, 7.0, 0.0, "cm", 2.5))
+            if key.startswith("deadlift"):
+                out.append(Knob("girdle_dep", "견갑 하강 (어깨를 내림)", 0.0, 6.0, 0.0, "cm", 2.0))
+                out.append(Knob("girdle_pro", "견갑 전인 (어깨를 앞으로)", 0.0, 6.0, 0.0, "cm", 2.0))
+                out.append(Knob("arm_lead", "어깨 앞뒤 (+ 어깨가 바보다 앞, − 뒤)", -6.0, 8.0, 0.0, "cm", 3.0))
         return out + ([ks[3]] if tempo else [])
     if key == "bike":
         ks = [Knob("saddle", "안장 높이 변화", -4.0, 4.0, 0.0, "cm", 1.5),
@@ -269,7 +273,7 @@ def _shin_solve(w, act, ref, q, dshin, depth0, arms):
         sd = _kin(w, build(x))
         r = [_depth(w, act, sd) - depth0, _com_off(w, act, sd)]
         if arms:
-            r.append(_arm_off(w, sd))
+            r.append(_arm_off(w, sd) - getattr(w, "arm_target", 0.0))     # 어깨가 바보다 arm_target 만큼 앞
         return np.array(r)
     x = np.zeros(n)
     for _ in range(20):
@@ -290,18 +294,56 @@ def _frame_res(w, act, q, depth0, arms):
     sd = _kin(w, q)
     r = [_depth(w, act, sd) - depth0, _com_off(w, act, sd)]
     if arms:
-        r.append(_arm_off(w, sd))
+        r.append(_arm_off(w, sd) - getattr(w, "arm_target", 0.0))
     return float(np.abs(r).max())
 
 
 # ------------------------------------------------------------------ World 연결
 FOOT_LEN = 0.179          # 뒤꿈치(종골 원점) → 발볼 m
+GIRDLE_CM_PER_RAD = 13.75  # 흉쇄관절 오프셋 1 rad 당 어깨 관절 이동 cm (10° → 2.4 cm, 위팔 방향은 그대로)
+
+
+def _girdle_setup(w):
+    """견갑대(쇄골·견갑골)는 어깨 거상에 고정 비율로 묶여 있음 (견갑상완 리듬). 흉쇄관절과 그 '보상 관절'(unrot)에 같은 크기·반대 부호
+    상수 오프셋을 주면 위팔 방향은 그대로 어깨 관절만 내리거나(하강) 앞으로(전인) 옮김 — 물리 구속(eq_data)과 제어기 결합 계수를 같이 바꿈."""
+    import mujoco
+    if getattr(w, "_girdle", None) is not None:
+        return w._girdle
+    m = w.m
+    nm = lambda i: mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, i) or ""
+    eqi = {nm(m.eq_obj1id[e]): e for e in range(m.neq) if m.eq_type[e] == mujoco.mjtEq.mjEQ_JOINT}
+    g = {}
+    for side in ("_r", "_l"):
+        for j in ("sternoclavicular_r2", "unrotscap_r2", "sternoclavicular_r3", "unrotscap_r3"):
+            n = j + side
+            jid = w.jid[n]
+            adr = int(m.jnt_qposadr[jid])
+            dps = [dp for dp in w.ctrl.dep if dp["q1"] == adr]
+            g[n] = dict(eq=eqi[n], c0=float(m.eq_data[eqi[n], 0]), dep=dps, c0d=[float(dp["c"][0]) for dp in dps], jid=jid)
+            m.jnt_range[jid] = [min(m.jnt_range[jid][0], -0.6), max(m.jnt_range[jid][1], 0.6)]     # 오프셋 여유
+    w._girdle = g
+    return g
+
+
+def set_girdle(w, dep_cm=0.0, pro_cm=0.0):
+    """견갑 하강 dep_cm (어깨를 아래로)·전인 pro_cm (앞으로), 양쪽 같게."""
+    g = _girdle_setup(w)
+    r2 = pro_cm / GIRDLE_CM_PER_RAD
+    r3 = -dep_cm / GIRDLE_CM_PER_RAD
+    for side in ("_r", "_l"):
+        for n, off in (("sternoclavicular_r2", r2), ("unrotscap_r2", -r2), ("sternoclavicular_r3", r3), ("unrotscap_r3", -r3)):
+            e = g[n + side]
+            w.m.eq_data[e["eq"], 0] = e["c0"] + off
+            for dp, c in zip(e["dep"], e["c0d"]):
+                dp["c"][0] = c + off
 
 
 def reset(w):
     """기법이 바꾼 모델 값을 원래대로 (매 start 마다)."""
     w.heel_pitch = 0.0
     w.com_shift = 0.0
+    if getattr(w, "_girdle", None) is not None:
+        set_girdle(w, 0.0, 0.0)
     bd = w.bike_dev
     bd.ankle_mean, bd.ankle_amp, bd.ankle_phase = -5.0, 0.0, 0.0
     g = w.gm
@@ -316,6 +358,8 @@ def apply_pre(w, act, tech: dict):
     w.period_scale = float(tech.get("tempo", 1.0))
     w.heel_pitch = float(np.arctan2(tech.get("heel", 0.0) / 100.0, FOOT_LEN))      # 뒤꿈치를 올린 만큼 발이 앞으로 기욺
     w.com_shift = float(tech.get("balance", 0.0)) / 100.0      # 균형점(= 바 경로): 무게중심을 발 중앙에서 뒤꿈치(+)/발볼(−) 쪽으로
+    if tech.get("girdle_dep") or tech.get("girdle_pro"):
+        set_girdle(w, float(tech.get("girdle_dep", 0.0)), float(tech.get("girdle_pro", 0.0)))
     if tech.get("bar", 0.0):
         b = w.gm.body("att_eq_back")
         w.m.body_pos[b] = w._eq_back_pos0 + np.array([0.0, -tech["bar"] / 100.0, 0.0])   # 몸통 축(y)을 따라 아래로 = 로우바
@@ -352,6 +396,7 @@ def apply_frames(w, act, tech: dict):
     for _ in range(2):                                      # 앞뒤 균형 ↔ 발 고정 번갈아
         w._stand_solve(act)
         w.frames_q = replant(w.frames_q)
+    w.arm_target = float(tech.get("arm_lead", 0.0)) / 100.0
     q = w.frames_q[b].copy()
     if tech.get("spine"):
         js = w.jid.get("flex_extension")
