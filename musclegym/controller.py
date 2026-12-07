@@ -81,6 +81,8 @@ class MuscleController:
         self.lam_z = 1e-5            # 지지 반력 정규화 (내력으로 관절 토크를 '속이는' 것 방지)
         self.iters = 40
         self.unilateral = set()           # 바닥을 밀기만 하는 지지 body (수직 반력 하한 0)
+        # 발바닥 모서리 점 (body → 국소 좌표 목록): 발 반력을 모서리 점 힘들(각 수직 ≥ 0)로 → 압력중심이 발바닥 안에만 (토크 '접착' 없음)
+        self.foot_corners = {}
         # 과제 공간 추종: 몸 무게중심(기구 포함)의 높이를 직접 추종 — 관절마다 따로 추종하면 무거울 때 하강을 제때 못 멈춰 가라앉음.
         # task = (z_ref, vz_ref, az_ref, 발 body 목록) 은 world 가 매 제어 틱 채움. None 이면 끔
         self.task = None
@@ -214,6 +216,7 @@ class MuscleController:
         Js = []
         regz = []
         fz_idx = []                       # 한쪽 방향 지지의 수직 반력 변수 위치
+        Jf = []                           # 힘 기저 (구속 행과 다를 수 있음: 발 = 모서리 점 힘)
         tanw = self.support_tan if len(self.support_tan) == len(self.supports) else [1.0] * len(self.supports)
         for sup, tw in zip(self.supports, tanw):
             b, kind = sup[0], sup[1]
@@ -231,11 +234,26 @@ class MuscleController:
             elif kind == "rope":
                 Js.append(jp[2:3]); regz += [self.lam_z]
             else:
+                Js.append(np.vstack([jp, jr]))
+                corners = self.foot_corners.get(b)
+                if corners is not None:
+                    R = d.xmat[b].reshape(3, 3)
+                    for off in corners:
+                        jc_ = np.zeros((3, m.nv))
+                        mujoco.mj_jac(m, d, jc_, None, d.xpos[b] + R @ off, b)
+                        fz_idx.append(len(regz) + 2)
+                        Jf.append(jc_)
+                        regz += [self.lam_z * tw, self.lam_z * tw, self.lam_z]
+                    continue
                 if b in self.unilateral:
                     fz_idx.append(len(regz) + 2)          # 용접 지지의 [Fx, Fy, Fz, τ…] 중 Fz (월드 z)
-                Js.append(np.vstack([jp, jr])); regz += [self.lam_z * tw, self.lam_z * tw, self.lam_z] + [self.lam_rot] * 3
+                Jf.append(np.vstack([jp, jr])); regz += [self.lam_z * tw, self.lam_z * tw, self.lam_z] + [self.lam_rot] * 3
+                continue
+            Jf.append(Js[-1])
         J = (np.vstack(Js) @ T) if Js else np.zeros((0, self.nind))
         nz = J.shape[0]
+        JF = (np.vstack(Jf) @ T) if Jf else np.zeros((0, self.nind))
+        nf = JF.shape[0]
         if nz:
             # 목표 가속도를 지지 구속에 맞게 가중 투영 (루트는 싸게, 순응 관절은 싸게)
             w = np.concatenate([np.full(6, 1e-3), self.track_w[self.ind[6:]]])
@@ -288,15 +306,15 @@ class MuscleController:
         rw[self.free_cols] = self.root_weight / mg
         sc_l, sc_r = mg, 10.0
         fc = self.free_cols
-        top = np.hstack([A, J.T * sc_l, -Mr[:, fc] * sc_r]) * rw[:, None]
+        top = np.hstack([A, JF.T * sc_l, -Mr[:, fc] * sc_r]) * rw[:, None]
         rhs = (h - p) * rw
         if nz:
-            bot = np.hstack([np.zeros((nz, self.nmus + nz)), J[:, fc] * sc_r]) * self.loop_weight
+            bot = np.hstack([np.zeros((nz, self.nmus + nf)), J[:, fc] * sc_r]) * self.loop_weight
             Ab = np.vstack([top, bot]); bb = np.concatenate([rhs, (bvec - J @ qd) * self.loop_weight])
         else:
             Ab, bb = top, rhs
         reg = np.concatenate([np.full(self.nmus, self.lam_a), np.array(regz, dtype=float) * sc_l**2, np.full(self.nfree, 1e-8)])
-        nvar = self.nmus + nz + self.nfree
+        nvar = self.nmus + nf + self.nfree
         lo = np.full(nvar, -np.inf); hi = np.full(nvar, np.inf)
         lo[:self.nmus] = 0.0; hi[:self.nmus] = self.amax
         for i in fz_idx:
@@ -304,7 +322,7 @@ class MuscleController:
         if self.manual is not None or not self.enabled:
             a_fix = np.clip(self.manual, 0, self.amax) if self.manual is not None else np.zeros(self.nmus)
             lo[:self.nmus] = hi[:self.nmus] = a_fix
-        x0 = np.concatenate([self.a, self.lam_prev / sc_l if self.lam_prev.size == nz else np.zeros(nz), np.zeros(self.nfree)])
+        x0 = np.concatenate([self.a, self.lam_prev / sc_l if self.lam_prev.size == nf else np.zeros(nf), np.zeros(self.nfree)])
         lin = np.zeros(nvar)
         if self.met_w > 0:
             v = d.actuator_velocity[self.mus]
@@ -331,8 +349,8 @@ class MuscleController:
         else:
             x = self._active_set(Ab, bb, x0, lo, hi, reg, lin if (self.met_w > 0 or lin_s is not None) else None)
         a = x[:self.nmus]
-        lam = x[self.nmus:self.nmus + nz] * sc_l
-        dr = x[self.nmus + nz:] * sc_r
+        lam = x[self.nmus:self.nmus + nf] * sc_l
+        dr = x[self.nmus + nf:] * sc_r
         self.a = a
         self.lam_prev = lam.copy()
         self.support_wrench = lam
@@ -340,7 +358,7 @@ class MuscleController:
         self.qacc_des = T @ qd
         self.h = Mr @ qd + cr
         self.tau_mus = A @ a + p
-        res = self.h - self.tau_mus - (J.T @ lam if nz else 0)
+        res = self.h - self.tau_mus - (JF.T @ lam if nf else 0)
         self.deficit = np.zeros(m.nv)
         self.deficit[self.ind[6:]] = res[6:]
         if len(self.pdofs):
