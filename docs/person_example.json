@@ -1,0 +1,9 @@
+{
+  "height_cm": 178,
+  "thigh_cm": 44.0,
+  "shank_cm": 41.5,
+  "trunk_cm": 40.0,
+  "body_fat_pct": 18,
+  "rom_deg": {"ankle_df": 34, "hip_flex": 125},
+  "one_rm_kg": {"back_squat": 80, "deadlift": 100, "bench_press": 60, "db_curl": 12}
+}

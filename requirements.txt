@@ -1,0 +1,4 @@
+mujoco>=3.3
+myo-sim>=0.2.5
+numpy
+pillow

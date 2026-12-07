@@ -1,0 +1,245 @@
+"""자전거 에르고미터 — 크랭크(플라이휠 관성) + 페달, 발(발볼)은 페달에 볼 구속, 엉덩이는 안장, 손은 핸들.
+
+[구조]  크랭크는 MuJoCo 경첩 관절(근육이 직접 못 움직임). 다리가 페달을 밀어 돌림 — 제어기는 발-페달 구속을
+  '상대 야코비안'(발 − 페달)으로 계획에 넣고, 크랭크 가속도는 물리가 정함 (출렁임·루트처럼 자유 자유도).
+[목표 자세]  크랭크 각도별 다리 관절(고관절·무릎·발목)을 역기구학으로 미리 표로 만듦 (발볼이 페달 위,
+  발목은 중립 쪽으로 정규화). 목표 크랭크 각도는 케이던스로 시간에 따라 진행 → 다리가 목표를 쫓으며 페달을 밈.
+[저항]  일정 토크 브레이크 (모나크식 마찰 벨트와 같은 꼴): τ = 목표 파워 / 목표 각속도. 기계 파워 = τ·ω.
+[측정]  케이던스, 기계 파워(브레이크가 흡수), 회전 수(= 반복 수), 대사 파워 대비 총효율 (사람 ~18–23 %).
+"""
+from __future__ import annotations
+
+import mujoco
+import numpy as np
+
+LEG = ("hip_flexion", "knee_angle", "ankle_angle", "hip_adduction")
+
+
+class Bike:
+    def __init__(self, cadence_rpm: float = 70.0, power_W: float = 75.0):
+        self.cadence_rpm = cadence_rpm
+        self.power_W = power_W
+        self.r = 0.17                      # 크랭크 길이 m (표준 170 mm)
+        self.offset0 = np.array([0.0, -0.20, -0.64])  # 고관절 중심 → 크랭크 축 (앞쪽·아래), 안장 높이에 해당
+        self.offset = self.offset0.copy()             # 기법 최적화가 안장 높이·앞뒤를 바꿈 (technique.py)
+        self.theta0 = np.radians(60.0)
+        self.kp = 250.0                    # 크랭크 각도·속도 추종 게인 (1/s²) — 앞섬각 0 에서는 속도 항(kd ≈ 32/s)이 케이던스를 잡음
+        # 다리는 닫힌 고리(페달 위치가 정해지면 고관절·무릎이 거의 정해짐) → 다리 관절은 약하게, 과제(크랭크)만 세게 추종.
+        # 다리를 서 있을 때처럼 세게(kp 150) 잡으면 앞섬각 목표와 구속이 싸워 길항근 동시수축 → 대사 2배, 효율 4 %
+        # 격자 탐색: 다리 kp 40·가중치 0.1·크랭크 kp 40·활성도 정규화 1e-3 → 효율 11.5 %, 케이던스 54±2 rpm
+        # (다리 kp 25 이하나 크랭크 kp 80 이상은 사점에서 멈춤)
+        self.leg_kp = 40.0
+        self.ankle_kp = 150.0
+        self.knee_min, self.knee_max = 22.0, 116.0   # 역기구학 무릎 부드러운 한계 (사이클 무릎 ~25–115°, 관절 한계 0–120°)
+        self.leg_w = 0.1
+        self.lam_a = 1e-3
+        self.met_w = 3e-4                  # 대사 비용 최소화 (길항근끼리 일을 주고받는 것 억제) — 무부하 1210 → 626 W (1e-4), 페달 버그 수정 뒤 3e-4 로 610 → 400 W
+        self.hand_reg = 20.0               # 핸들 반력 정규화 배율: 손은 가볍게 얹음 (1 이면 팔로 몸통을 버텨 광배근·가슴·회전근개 ~180 W)
+        self.ramp_tau = 1.0
+        # 앞섬각 = gain × ω_set + kv × (ω_set − ω) + ki × ∫(ω_set − ω), 0.05–lead_max rad.
+        # 예전 0.2·0.25·0.9 는 크랭크 속도 피드포워드가 절반(0.5)이라 생긴 브레이크를 앞섬각으로 메우던 값 → 고친 뒤엔 과속(60 → 76 rpm)
+        # 앞섬각 0 이 기본 (Neon): 다리 목표를 θ+앞섬각의 역기구학으로 두면 그 차이의 상당 부분이 크랭크 반지름 방향(일 안 함)이라
+        # 다리끼리·페달과 싸움. 대신 다리 목표 = 실제 크랭크 각도, 케이던스는 크랭크 속도 항(kd × (ω_set − ω)) + 적분 가속도 피드포워드
+        self.lead_gain, self.lead_kv, self.lead_ki, self.lead_max = 0.0, 0.0, 0.0, 0.6
+        self.crank_ki = 5.0                # 케이던스 적분 → 크랭크 목표 가속도 (rad/s² per rad/s·s)
+        # 발목 궤적(앵클링): 각 다리의 크랭크 각도 φ (0 = 그 페달이 맨 아래) 에서 목표 발목각 = 평균 + 진폭·cos(φ − 위상) °.
+        # 기법 최적화가 실제 시뮬레이션 대사로 직접 고름 (직접 슈팅 궤적 최적화). 기본 = 예전 고정 −5°
+        self.ankle_mean, self.ankle_amp, self.ankle_phase = -5.0, 0.0, 0.0
+        self.brake_mode = "torque"         # "torque" = 일정 토크 (목표 케이던스에서 목표 파워) / "power" = 일정 파워 (실험실 에르고미터 모드)
+        self.table = None
+        self.c_rel = None
+        self.reset_metrics()
+
+    def reset_metrics(self):
+        self.omega = 0.0
+        self.om_int = 0.0
+        self.P_mech = 0.0
+        self.P_avg = 0.0
+        self.rev = 0.0
+        self.E_mech = 0.0
+        self.E_met = 0.0
+        self.t = 0.0
+
+    # ------------------------------------------------------------------ 준비
+    def _hip_center(self, w, d):
+        return 0.5 * (d.xpos[w.gm.body("femur_r")] + d.xpos[w.gm.body("femur_l")])
+
+    def _pedal_pos(self, c, side, th, px):
+        """크랭크 축 c 기준 페달 위치 (경첩 x 축 회전, θ 증가 = 앞으로 밟기). 오른쪽은 θ=0 에서 맨 아래."""
+        s = 1.0 if side == "r" else -1.0
+        return np.array([px, c[1] + s * self.r * np.sin(th), c[2] - s * self.r * np.cos(th)])
+
+    def setup_pre(self, w, q0):
+        """배치 전: 시작 자세의 루트 기준으로 크랭크 위치와 각도별 다리 역기구학 표를 만듦. 다리 관절을 넣은 q 반환."""
+        m = w.m
+        sd = w.scratch
+        sd.qpos[:] = q0
+        mujoco.mj_kinematics(m, sd)
+        hip = self._hip_center(w, sd)
+        c = hip + self.offset
+        self.c_rel = c - sd.xpos[w.gm.root_body]
+        self.c0x = float(c[0])            # 이 순간의 크랭크 x — 페달 위치는 크랭크 기준으로 저장해야 배치(루트를 x=0 으로 옮김) 뒤에도 맞음
+        # 페달 좌우 간격: 발 사이 ~24 cm (Q-factor 포함). 서 있을 때 발 간격 그대로면 올라오는 허벅지끼리 부딪힘
+        mid_x = float(sd.xpos[w.gm.root_body][0])
+        self.px = {s: mid_x + (-1 if s == "r" else 1) * max(0.12, abs(float(sd.xpos[w.gm.body("toes_" + s)][0]) - mid_x)) for s in ("r", "l")}
+        adr = {s: [m.jnt_qposadr[w.jid[n + "_" + s]] for n in LEG] for s in ("r", "l")}
+        rng = {s: [m.jnt_range[w.jid[n + "_" + s]] for n in LEG] for s in ("r", "l")}
+        self.adr = adr
+        ths = np.radians(np.arange(0, 360, 5))
+        table = {s: np.zeros((len(ths), 4)) for s in ("r", "l")}
+        q = q0.copy()
+        for s in ("r", "l"):
+            x = np.array([q[a] for a in adr[s]])
+            x = np.array([0.6, 0.9, 0.0, 0.0]) if np.allclose(x[:3], 0) else x
+            toes = w.gm.body("toes_" + s)
+            for k, th in enumerate(list(ths) + list(ths)):       # 두 바퀴: 첫 바퀴는 수렴용 웜업
+                tgt = self._pedal_pos(c, s, th, self.px[s])
+                phi = th + (0.0 if s == "r" else np.pi)
+                a_pref = np.radians(self.ankle_mean + self.ankle_amp * np.cos(phi - np.radians(self.ankle_phase)))
+                for _ in range(30):
+                    def res(xx):
+                        qq = q.copy()
+                        for a, v in zip(adr[s], xx):
+                            qq[a] = v
+                        qq = w.ctrl.consistent(qq)
+                        sd.qpos[:] = qq
+                        mujoco.mj_kinematics(m, sd)
+                        e = sd.xpos[toes] - tgt                         # 좌우까지 3차원으로 맞춤
+                        # 발목은 중립(약간 발끝 내림) 선호, 무릎은 110° 넘지 않게·26° 아래로 펴지 않게 (실제 사이클 무릎 범위 ~30–110°)
+                        # → 무릎이 막히면 발목을 써서(앵클링: 위에서 발끝 올림, 아래에서 내림) 페달을 따라감
+                        return np.concatenate([e, [0.05 * (xx[2] - a_pref), 0.2 * xx[3],
+                                                   0.5 * max(0.0, xx[1] - np.radians(self.knee_max)), 0.5 * max(0.0, np.radians(self.knee_min) - xx[1])]])
+                    e = res(x)
+                    if np.abs(e[:3]).max() < 1e-4:
+                        break
+                    J = np.zeros((7, 4))
+                    for j in range(4):
+                        xp = x.copy(); xp[j] += 1e-4
+                        J[:, j] = (res(xp) - e) / 1e-4
+                    dx = -np.linalg.solve(J.T @ J + 1e-6 * np.eye(4), J.T @ e)
+                    x = x + np.clip(dx, -0.2, 0.2)
+                    for j in range(4):
+                        x[j] = np.clip(x[j], rng[s][j][0] + 0.02, rng[s][j][1] - 0.02)
+                if k >= len(ths):
+                    table[s][k - len(ths)] = x
+        self.ths = ths
+        self.table = table
+        return self.legs(q0, self.theta0)
+
+    def legs(self, q, th):
+        """크랭크 각도 th 의 다리 관절을 표에서 보간해 넣은 q."""
+        q = q.copy()
+        n = len(self.ths)
+        u = (th % (2 * np.pi)) / (2 * np.pi) * n
+        i = int(u) % n
+        f = u - int(u)
+        for s in ("r", "l"):
+            a, b = self.table[s][i], self.table[s][(i + 1) % n]
+            for adr, va, vb in zip(self.adr[s], a, b):
+                q[adr] = (1 - f) * va + f * vb
+        return q
+
+    def setup_post(self, w):
+        """배치 후: 크랭크를 실제 위치에 놓고, 페달 위치를 발 간격에 맞추고, 발-페달 구속 켬."""
+        m, d, g = w.m, w.d, w.gm
+        c = d.xpos[g.root_body] + self.c_rel
+        m.body_pos[g.bike_crank] = c
+        for s in ("r", "l"):
+            # 크랭크 기준 페달 x (예전 버그: 절대 x 에서 배치 뒤 크랭크 x 를 빼서, 몸이 2.5 cm 옆에 있던 만큼 두 페달이 한쪽으로 밀림
+            #  → 오른발이 시작부터 페달에서 3.4 cm 떨어지고 두 다리가 고관절 회전 ±15–28° 로 비틀린 채 서로 싸움)
+            m.body_pos[g.bike_pedal[s]] = [self.px[s] - self.c0x, 0.0, -self.r if s == "r" else self.r]
+        d.qpos[m.jnt_qposadr[w.jid["bike_crank"]]] = self.theta0
+        d.qvel[g.bike_dof] = 0.0
+        mujoco.mj_forward(m, d)
+        for s in ("r", "l"):
+            e = g.pedal_eq[s]
+            m.eq_data[e, 0:6] = 0.0
+            m.eq_data[e, 0:3] = m.body_pos[w.gm.body("toes_" + s)]     # 발 좌표계의 발볼(MTP) 점 = 예전 발가락 원점과 같은 자리
+            d.eq_active[e] = 1
+        mujoco.mj_forward(m, d)
+        self.reset_metrics()
+
+    def shutdown(self, w):
+        m, d, g = w.m, w.d, w.gm
+        for s in ("r", "l"):
+            d.eq_active[g.pedal_eq[s]] = 0
+        m.body_pos[g.bike_crank] = [0, 0, -3]
+        d.qfrc_applied[g.bike_dof] = 0.0
+
+    # ------------------------------------------------------------------ 진행
+    @property
+    def omega_set(self):
+        return self.cadence_rpm * 2 * np.pi / 60
+
+    def theta_target(self, t):
+        """부드러운 출발: 목표 각속도에 τ 로 접근."""
+        tau = self.ramp_tau
+        return self.theta0 + self.omega_set * (t - tau * (1 - np.exp(-t / tau)))
+
+    def crank_angle(self, w):
+        return float(w.d.qpos[w.m.jnt_qposadr[w.jid["bike_crank"]]])
+
+    def lead(self, w):
+        """다리 목표는 '지금 페달 위치 + 앞섬각'. 실제 사람도 페달이 있는 곳에서 앞으로 밀어냄.
+        앞섬각 = 목표 각속도로 0.2초 + 속도가 모자라면 더 (출발·사점 통과), 0.1–0.9 rad."""
+        om = float(w.d.qvel[w.gm.bike_dof])
+        ramp = 1 - np.exp(-self.t / self.ramp_tau)
+        om_set = self.omega_set * ramp
+        return float(np.clip(self.lead_gain * om_set + self.lead_kv * (om_set - om) + self.lead_ki * self.om_int, 0.0, self.lead_max)), om_set
+
+    def target(self, w, t):
+        ld, _ = self.lead(w)
+        th = self.crank_angle(w) + ld
+        q = self.legs(w.frames_q[0], th)
+        q[w.m.jnt_qposadr[w.jid["bike_crank"]]] = th
+        return q
+
+    def ref_derivs(self, w):
+        """다리 관절 기준 속도·가속도 = (표의 크랭크 각도 미분) × 목표 각속도."""
+        ld, om_set = self.lead(w)
+        th = self.crank_angle(w) + ld
+        h = 0.02
+        q0 = w.frames_q[0]
+        qp, qc, qm = self.legs(q0, th + h), self.legs(q0, th), self.legs(q0, th - h)
+        vq = (qp - qm) / (2 * h) * om_set
+        aq = (qp - 2 * qc + qm) / (h * h) * om_set ** 2
+        qa = w.m.jnt_qposadr[w.jid["bike_crank"]]
+        vq[qa] = om_set
+        aq[qa] = self.crank_ki * self.om_int          # 부하에서 처지는 케이던스 보정 (적분)
+        return vq, aq
+
+    def brake_torque(self, om):
+        """브레이크 토크 크기. torque 모드 = 목표 케이던스에서 목표 파워가 되는 일정 토크.
+        power 모드 = 실제 각속도에서 목표 파워 (실험실 에르고미터의 일정 파워 모드; 느려지면 토크가 커짐 — 아주 느릴 때는
+        목표 각속도의 절반 기준으로 상한, 출발 때 멈추지 않게)."""
+        if self.brake_mode == "power":
+            return self.power_W / max(abs(om), 0.5 * self.omega_set, 0.5)
+        return self.power_W / max(self.omega_set, 0.5)
+
+    def brake(self, w):
+        """브레이크 토크 적용. 거꾸로 돌리면 반대 방향."""
+        d, g = w.d, w.gm
+        om = float(d.qvel[g.bike_dof])
+        d.qfrc_applied[g.bike_dof] = -self.brake_torque(om) * np.tanh(om / 0.5)
+
+    def update(self, w, dt):
+        d, g = w.d, w.gm
+        self.t += dt
+        self.omega = float(d.qvel[g.bike_dof])
+        tau = self.brake_torque(self.omega)
+        self.P_mech = tau * np.tanh(self.omega / 0.5) * self.omega
+        ramp = 1 - np.exp(-self.t / self.ramp_tau)
+        self.om_int = float(np.clip(self.om_int + (self.omega_set * ramp - self.omega) * dt, -1.0, 2.0))   # 케이던스 적분 (부하에서 처짐 보정)
+        k = dt / (dt + 3.0)
+        self.P_avg += k * (self.P_mech - self.P_avg)
+        th = float(d.qpos[w.m.jnt_qposadr[w.jid["bike_crank"]]])
+        self.rev = (th - self.theta0) / (2 * np.pi)
+        self.E_mech += self.P_mech * dt
+        self.E_met += w.phys.last_met_W * dt if hasattr(w.phys, "last_met_W") else 0.0
+
+    @property
+    def cadence(self):
+        return self.omega * 60 / (2 * np.pi)
+
+    def efficiency(self):
+        return self.E_mech / self.E_met if self.E_met > 1 else 0.0

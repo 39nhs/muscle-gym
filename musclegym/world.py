@@ -1,0 +1,1056 @@
+"""게임 월드: 물리 스텝, 활동(운동/기술) 진행, 지지/소품 배치, 판정, 균형 반사."""
+from __future__ import annotations
+
+import time
+from collections import deque
+
+import mujoco
+import numpy as np
+
+from .anatomy import Anatomy
+from .controller import MuscleController
+from .model import build
+from .body import Body, Genome
+from .physiology import Physiology
+from .poses import ACT_BY_KEY, ACTIVITIES, Activity, expand, root_quat
+from . import technique as _technique
+
+GRIP_GROUP = "grip"
+
+
+def _dist_to_hull(p: np.ndarray, pts: np.ndarray) -> float:
+    """점 p 에서 점집합 pts 의 볼록 껍질까지 거리 (안이면 0)."""
+    if len(pts) == 1:
+        return float(np.linalg.norm(p - pts[0]))
+
+    def seg(a, b):
+        ab = b - a
+        t = np.clip((p - a) @ ab / max(ab @ ab, 1e-12), 0, 1)
+        return float(np.linalg.norm(p - (a + t * ab)))
+    if len(pts) == 2:
+        return seg(pts[0], pts[1])
+    P = sorted(map(tuple, pts))
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lower, upper = [], []
+    for q in P:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], q) <= 0:
+            lower.pop()
+        lower.append(q)
+    for q in reversed(P):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], q) <= 0:
+            upper.pop()
+        upper.append(q)
+    hull = [np.array(x) for x in lower[:-1] + upper[:-1]]
+    if len(hull) < 3:
+        return min(seg(hull[i], hull[(i + 1) % len(hull)]) for i in range(len(hull)))
+    inside = all(cross(hull[i], hull[(i + 1) % len(hull)], p) >= 0 for i in range(len(hull)))
+    if inside:
+        return 0.0
+    return min(seg(hull[i], hull[(i + 1) % len(hull)]) for i in range(len(hull)))
+
+
+class World:
+    def __init__(self):
+        self.gm = build()
+        self.m, self.d = self.gm.m, self.gm.d
+        self.ctrl = MuscleController(self.gm)
+        self.anat = Anatomy(self.m, self.ctrl.mus)
+        self.body = Body(self.gm, self.ctrl.mus, self.anat)
+        self.body.set_genome(Genome())
+        self.phys = Physiology(self.gm, self.ctrl.mus, self.anat, self.body)
+        self.phys.world = self
+        self.h = self.phys.h
+        self.phys.load()
+        # 출렁임 부위별 아래 근육 (긴장하면 살이 단단해짐)
+        self.wob_muscles = {}
+        for name, (b, dofs, jids) in self.gm.wobble.items():
+            parent = self.m.body_parentid[b]
+            self.wob_muscles[name] = np.nonzero((self.body.origin_body == parent) | (self.body.insert_body == parent))[0]
+        self.brain_ctrl = True       # 뇌 상태(체온·탈수·피로)가 자세 제어 정밀도에 영향
+        self._kp_start = None
+        m = self.m
+        self.stand_qpos = m.key_qpos[0].copy()
+        self.jid = {mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j): j for j in range(m.njnt)}
+        self.ctrl_every = 5            # 제어 주기 = 5 × 2ms = 100 Hz
+        self.sup_kind: dict = {}
+        self.cop_limit_hand = 0.20    # 손잡이(평행봉)를 쥐면 손목·악력으로 모멘트를 어느 정도 버팀
+        self.cop_limit_foot = 0.13    # 발바닥 압력중심 허용 반경
+        self.limit_check = True
+        self.support_torque: dict = {}
+        self.zmp = None
+        self._prev_comvel = None
+        self._com_acc = np.zeros(3)
+        self.prebalance = True
+        self.root_target = []
+        self.body_err = 0.0
+        self.limit_max = 40.0         # 관절 한계 반력 허용치 (Nm)
+        self.limit_load = 0.0
+        self.limit_joint = ""
+        self.sup_eq: dict = {}
+        self.scratch = mujoco.MjData(m)
+        import re
+        hand_rx = re.compile(r"^(mcp|pm\d|md\d|cmc|mp_|ip_|deviation|flexion_[rl]$|pro_sup)")
+        self.light_dofs = [int(m.jnt_dofadr[j]) for j in range(1, m.njnt)
+                           if hand_rx.search(mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j) or "")]
+        self.limit_exempt = set(int(x) for x in m.eq_obj1id[m.eq_type == mujoco.mjtEq.mjEQ_JOINT])
+        for _, (_, _, jids) in self.gm.wobble.items():   # 살 출렁임 한계는 반칙 아님
+            self.limit_exempt.update(int(j) for j in jids)
+        # 팔꿈치·무릎 완전 신전(락아웃), 깊은 발목 배측굴곡은 체조에서 정상 → 반칙 아님
+        for j in range(1, m.njnt):
+            nm = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j) or ""
+            if nm.startswith(("elbow_flexion", "knee_angle", "ankle_angle", "mtp", "subtalar")):
+                self.limit_exempt.add(j)
+        self.kp_body = 150.0
+        self.lam_a_default = 2e-5      # 근육 활성도 정규화 (동작별로 바꿀 수 있음)
+        # 대사 비용 최소화 가중치 (제어기 선형 비용). 동작별: 서기 1e-5 (173 → 125 W), 자전거 1e-4 (bike.py).
+        # 기구 운동은 0 — 1e-5 만 줘도 푸시업 반복이 느려지고 3e-5 이상이면 스쿼트·데드리프트 추종이 무너짐
+        self.met_w_default = 0.0
+        self.met_w_by_act = {"stand": 1e-5}
+        self.foot_tan_reg = 100.0     # 발 수평 반력 정규화 배율 (마찰 대리)
+        self.kp_hand = 30.0
+        self.damping = 1.0
+
+        # 사용자 설정
+        self.assist = 0.0              # 보조 밴드 (체중 대비 0~1)
+        self.effort = 1.0              # 최대 노력 (활성도 상한)
+        self.policy = None             # 학습된 근육 정책 (None 이면 정적 최적화 제어기)
+        from .equipment import Equipment
+        self.equipment = Equipment()
+        self.session = None            # 세트·반복·휴식 훈련 세션
+        from .bike import Bike
+        self.bike_dev = Bike()         # 자전거 에르고미터 설정 (케이던스·파워)
+        self.bike = None               # 지금 자전거 동작 중이면 bike_dev
+        self.stand_solve = True        # 두 발 동작 키프레임 보정 (발바닥 평평 + 무게중심 발 중앙)
+        self.unphys_pull = 0.0         # 용접 지지가 바닥을 '당긴' 시간 (실제로는 불가능 — 제어기 반칙 지표)
+        self.gave_up = False           # 자세가 무너져 포기함 (힘을 빼고 버둥거리지 않음)
+        self._collapse_t = 0.0
+        self.collapse_detect = True
+        self.record_teacher = False
+        self.tremor_on = True          # 생리적 떨림 (아드레날린·피로·카페인·저혈당 → 근육 명령 노이즈)
+        self.breath_on = True          # 호흡: 횡격막이 장기를 밀어 무게중심 미세 이동
+        self._trem_rng = np.random.default_rng(7)
+        self.tempo = 1.0
+        # 동작 키 → 기법 손잡이 값 (technique.py: 스탠스·발 각도·정강이·템포·안장). 프론트 스쿼트는 기본값 그대로라도 기법 경로(발 고정 +
+        # 사이 키프레임)를 씀 — 원래 두 장 키프레임 보간으로는 발이 끌려 2회 뒤 균형을 잃음
+        self.technique = {"front_squat": {"heel": 0.0}}
+        self.period_scale = 1.0        # 기법 템포: 1회 시간 배율
+        self.lam_da_default = 1e-3     # 근육 활성 매끄러움 (채터링 억제)
+        # 굴곡-이완: 허리를 깊이 굽히면 인대·흉요근막·디스크가 수동 신전 모멘트를 냄 (지수형, 최대 굴곡 근처 50–80 Nm —
+        # McGill & Kippers 1994, Adams & Dolan 1996). 몸통 굴곡 자유도(flex_extension, L1–L5 를 구속으로 같이 움직임)에 매 물리 스텝.
+        # 제어기는 외력 항(qfrc_applied)을 계획에 넣으므로 근육 계획도 이 수동 모멘트를 앎
+        self.spine_passive = True
+        self.sp_A, self.sp_B, self.sp_th0 = 1.5, 4.6, np.radians(-20.0)
+        _j = self.jid.get("flex_extension")
+        self._sp_adr = int(self.m.jnt_qposadr[_j]) if _j is not None else -1
+        self._sp_dof = int(self.m.jnt_dofadr[_j]) if _j is not None else -1
+        self.tech_fit_err = 0.0
+        self.balance_reflex = True
+        self.balance_gain = 0.5
+        self.gravity_scale = 1.0
+        self.paused = False
+        self.slowmo = 1.0
+        self.freeze_root = False
+        self.grip_failure = True
+
+        # 진행 상태
+        self.act: Activity = ACT_BY_KEY["stand"]
+        self.t_act = 0.0
+        self.reps = 0
+        self.rep_state = 0
+        self.progress = 0.0
+        self.hold_time = 0.0
+        self.best_hold = 0.0
+        self.fail_time = 0.0
+        self.status = ""
+        self.result = ""
+        self.pose_err = 0.0
+        self.balance_ratio = {}
+        self.grip_load = {}
+        self.grip_cap = {}
+        self.active_supports: list[str] = []
+        self.frames_q: list[np.ndarray] = []
+        self.driven_q = np.array([], dtype=int)
+        self.balance_offset = np.zeros(3)
+        self.bal_dq = np.zeros(m.nq)
+        self.bal_int = np.zeros(2)
+        self.props: list[dict] = []
+        self.events = deque(maxlen=60)
+        self.history = deque(maxlen=600)
+        self.step_ms = 0.0
+        self.rt_factor = 0.0
+        self.session_work = 0.0  # 근육 일 (J)
+        self.target_qpos = self.stand_qpos.copy()
+        self.pose_override = None
+        self.start("stand")
+
+    # ------------------------------------------------------------------
+    def log(self, msg: str):
+        self.events.append(f"[{self.d.time:6.1f}s] {msg}")
+
+    def pose_qpos(self, frame: dict) -> np.ndarray:
+        q = self.stand_qpos.copy()
+        m = self.m
+        for name, deg in expand(frame).items():
+            j = self.jid.get(name)
+            if j is None and name.endswith("_r"):
+                j = self.jid.get(name[:-2])
+            if j is None:
+                continue
+            lo, hi = m.jnt_range[j]
+            v = np.radians(deg)
+            if m.jnt_limited[j]:
+                v = np.clip(v, lo, hi)
+            q[m.jnt_qposadr[j]] = v
+        q[3:7] = root_quat(frame)
+        return self.ctrl.consistent(q)
+
+    def act_by_key(self, key):
+        return ACT_BY_KEY[key]
+
+    def start(self, key: str):
+        act = ACT_BY_KEY[key]
+        self.act = act
+        m, d = self.m, self.d
+        self.equipment.apply(self, act)                 # 바벨·덤벨·케틀벨 질량을 몸에 배치
+        self.body.apply_mass(self.phys.growth)
+        self._grip_eq_t = 0.0
+        tech = self.technique.get(act.key) if self.technique else None
+        self.period_scale = 1.0
+        self.tech_fit_err = 0.0
+        self.bike_dev.offset = self.bike_dev.offset0.copy()
+        _technique.reset(self)
+        if tech:
+            _technique.apply_pre(self, act, tech)
+        self.frames_q = [self.pose_qpos(f) for f in act.frames]
+        # 자세에서 지정된(구동) 관절 → 판정용
+        driven = set()
+        for f in act.frames:
+            for name in expand(f):
+                j = self.jid.get(name) or (self.jid.get(name[:-2]) if name.endswith("_r") else None)
+                if j is not None and int(m.jnt_dofadr[j]) not in self.light_dofs:  # 손·손가락은 판정 제외
+                    driven.add(int(m.jnt_qposadr[j]))
+        self.driven_q = np.array(sorted(driven), dtype=int)
+        # 지지점이 한 종류(손만/발만)인 동작은 키프레임을 미리 균형 잡는다:
+        #   바닥 = 무게중심을 손/발 위로, 매달리기 = 무게중심을 봉 바로 아래로 (설계된 몸 방향 그대로)
+        kinds = {s[:4] for s in act.supports}
+        if self.stand_solve and set(act.supports) == {"foot_r", "foot_l"} and len(act.frames) >= 2:
+            self._stand_solve(act)                         # 두 발 동작: 발바닥 평행 + 무게중심 발 중앙 (실험적, 기본 끔)
+        elif self.prebalance and act.prebalance and len(kinds) == 1 and act.prop not in ("rings",):
+            self._prebalance(act)
+        if tech:
+            _technique.apply_frames(self, act, tech)        # 스탠스·발 각도·정강이 (깊이·균형은 고정)
+        if self.bike is not None:
+            self.bike.shutdown(self)
+            self.bike = None
+        if act.prop == "bike":
+            self.bike = self.bike_dev
+            self.frames_q[0] = self.bike.setup_pre(self, self.frames_q[0])   # 크랭크 위치·다리 역기구학 표
+        self.root_target = [q[3:7].copy() for q in self.frames_q]
+        self.body_err = 0.0
+
+        mujoco.mj_resetData(m, d)
+        d.qpos[:] = self.frames_q[0]
+        mujoco.mj_kinematics(m, d)
+        # 배치: 발 지지 → 발바닥을 바닥에, 아니면 최저점을 clearance 높이에
+        feet = [s for s in act.supports if s.startswith("foot")]
+        rid = m.body_rootid[self.gm.root_body]
+        human = np.array([b for b in range(1, m.nbody) if m.body_mocapid[b] < 0 and m.body_rootid[b] == rid])   # 손잡이·자전거 제외
+        zs = d.xpos[human, 2]
+        if feet:
+            dz = 0.022 - min(d.xpos[self.gm.support_body[s]][2] for s in feet)
+            # 들린 다른 발이 바닥에 박히지 않게
+            dz = max(dz, 0.02 - zs.min())
+        else:
+            dz = act.clearance - zs.min() + 0.03
+        d.qpos[2] += dz
+        d.qpos[0:2] = [0.0, 0.0]
+        mujoco.mj_forward(m, d)
+        # 지지 활성화: 봉/링/폴을 잡는 손 = 볼 구속(회전 자유), 바닥/평행봉 = weld(손바닥·발바닥 모멘트)
+        for s in self.gm.support_eq:
+            d.eq_active[self.gm.support_eq[s]] = 0
+            d.eq_active[self.gm.ball_eq[s]] = 0
+        self.active_supports = []
+        self.sup_kind = {}
+        self.sup_eq = {}
+        for s in act.supports:
+            b = self.gm.support_body[s]
+            mid = self.gm.support_mocap[s]
+            d.mocap_pos[mid] = d.xpos[b]
+            d.mocap_quat[mid] = d.xquat[b]
+            if s.startswith("hand") and act.prop == "rings":
+                kind = "rope"      # 줄에 매달린 링: 수평으로 당기거나 밀 수 없음 (손잡이가 손을 따라 흔들림)
+            elif s.startswith("hand") and act.prop in ("bar", "pole", "bike"):
+                kind = "ball"
+            else:
+                kind = "weld"
+            self.sup_kind[s] = kind
+            self.sup_eq[s] = self.gm.ball_eq[s] if kind in ("ball", "rope") else self.gm.support_eq[s]
+            e = self.sup_eq[s]
+            if kind in ("ball", "rope"):
+                m.eq_data[e, 0:6] = 0.0          # 손 원점 = 손잡이 원점 (컴파일러 자동 앵커 덮어쓰기)
+            else:
+                m.eq_data[e, 0:6] = 0.0
+                m.eq_data[e, 6:10] = [1, 0, 0, 0]
+                m.eq_data[e, 10] = 1.0
+            d.eq_active[e] = 1
+            self.active_supports.append(s)
+        for s in self.gm.support_eq:
+            if s not in act.supports:
+                d.mocap_pos[self.gm.support_mocap[s]] = [0, 0, -5]
+        if self.bike is not None:
+            self.bike.setup_post(self)            # 크랭크 배치, 발-페달 구속
+        self._sync_supports()
+        # 순응 관절
+        self.ctrl.track_w[:] = 1.0
+        self.ctrl.kp[:] = self.kp_body
+        for dof in self.light_dofs:      # 손가락·손목: 가볍고 활성화 지연에 민감 → 부드럽게
+            self.ctrl.kp[dof] = self.kp_hand
+        # 고정된 손 바로 위 관절(손목·손가락)은 가볍고 닫힌 고리 안 → 순응
+        for s in act.supports:
+            side = s[-2:]
+            for j in range(1, m.njnt):
+                nm = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j) or ""
+                is_side = nm.endswith(side) or (side == "_r" and not nm.endswith("_l"))
+                if s.startswith("hand") and int(m.jnt_dofadr[j]) in self.light_dofs and is_side:
+                    # 바닥/평행봉(weld)을 짚은 손목은 체중을 받는 관절 → 손가락만 순응
+                    if self.sup_kind.get(s) == "weld" and nm.startswith(("flexion", "deviation", "pro_sup")):
+                        self.ctrl.kp[m.jnt_dofadr[j]] = self.kp_body
+                        continue
+                    self.ctrl.track_w[m.jnt_dofadr[j]] = 0.02
+        for alias in act.soft:
+            for name in expand({alias: 0}):
+                j = self.jid.get(name)
+                if j is not None:
+                    self.ctrl.track_w[m.jnt_dofadr[j]] = 0.05
+                    self.ctrl.kp[m.jnt_dofadr[j]] = 40.0
+        self.ctrl.lam_a = self.lam_a_default
+        self.ctrl.lam_da = self.lam_da_default
+        self.ctrl.ff_dof = None
+        self.ctrl.met_w = self.met_w_by_act.get(act.key, self.met_w_default)
+        self.ctrl.two_stage = True
+        self.ctrl.mus_mass = self.body.muscle_mass0 * self.phys.growth
+        from .physiology import heat_rate
+        self.ctrl.mus_heat = self.ctrl.mus_mass * heat_rate(self.body.fast)
+        if self.bike is not None:
+            self.ctrl.kp[self.gm.bike_dof] = self.bike.kp     # 크랭크 각도 추종은 부드럽게 (근육이 아니라 발로 밀어야 함)
+            for s in ("r", "l"):
+                # 발목은 세게 둠: 페달 위 다리의 남는 자유도가 발목이라, 발목까지 약하면 발목이 한계로 꺾이고 무릎이 펴진 채 잠겨 사점에서 멈춤
+                for n in ("hip_flexion", "knee_angle", "hip_adduction", "hip_rotation"):
+                    dof = m.jnt_dofadr[self.jid[n + "_" + s]]
+                    self.ctrl.kp[dof] = self.bike.leg_kp
+                    self.ctrl.track_w[dof] = self.bike.leg_w
+                dof = m.jnt_dofadr[self.jid["ankle_angle_" + s]]
+                self.ctrl.kp[dof] = self.bike.ankle_kp
+                self.ctrl.track_w[dof] = self.bike.leg_w     # 닫힌 고리 안에서는 추종 가중치(상대 순응)가 게인보다 중요
+            self.ctrl.lam_a = self.bike.lam_a
+            self.ctrl.lam_da = 1e-2              # 자전거: 효율 9.7 → 10.0 %
+            self.ctrl.met_w = self.bike.met_w
+            ff = np.full(m.nv, self.ctrl.ff_gain)
+            ff[self.gm.bike_dof] = 1.0
+            for s in ("r", "l"):
+                for n in ("hip_flexion", "knee_angle", "ankle_angle", "hip_adduction"):
+                    ff[m.jnt_dofadr[self.jid[n + "_" + s]]] = 1.0
+            self.ctrl.ff_dof = ff
+            self.ctrl.two_stage = False      # 자전거: 다리 추종은 중요하지 않음 → 1단계에 대사 비용을 섞어 '덜 추종하고 덜 힘쓰는' 해 허용
+        self.ctrl.kd[:] = 2 * self.damping * np.sqrt(self.ctrl.kp)
+        self._kp_start = self.ctrl.kp.copy()
+        self.ctrl.a[:] = 0
+        self.ctrl._cold = True
+        self.ctrl.support_wrench = np.zeros(0)
+        self.ctrl.lam_prev = np.zeros(0)
+        self.ctrl.set_target(self.frames_q[0])
+        self.target_qpos = self.ctrl.q_target.copy()
+        mujoco.mj_forward(m, d)
+        self._build_props()
+        self.t_act = 0.0
+        self.reps = 0
+        self.rep_state = 0
+        self.hold_time = 0.0
+        self.best_hold = 0.0
+        self.fail_time = 0.0
+        self.result = ""
+        self.gave_up = False
+        self._collapse_t = 0.0
+        self.bal_dq[:] = 0
+        self.bal_int[:] = 0
+        self._prev_comvel = None
+        self._com_acc[:] = 0
+        self.history.clear()
+        self.session_work = 0.0
+        if not self.h.joints.ready:
+            self.h.joints.setup(m, d, self.ctrl.mus, self.anat)
+        # 새 자세에서 순환을 몇 초 돌려 혈액 분포·혈압을 맞춤 (처음 서 있는 자세 = 혈액 질량 기준)
+        self.h.settle(d, 8.0, baseline=self.h.circ_ref is None)
+        self.body.apply_mass(self.phys.growth)
+        mujoco.mj_forward(m, d)
+        self.equipment.setup_cable(self, act)
+        self.equipment.cable_physics(self, 0.0)
+        # 미리 버티기: 실제 사람은 무게를 들기 전에 이미 근육에 힘을 주고 있음(브레이싱).
+        # 활성도 0 에서 시작하면 숙인 자세에 무게를 든 첫 순간(데드리프트·로우 시작) 활성화 지연 동안 몸이 무너짐
+        if self.policy is None and self.ctrl.enabled:
+            self.ctrl.amax = self.phys.amax() * self.effort
+            for _ in range(3):
+                self.ctrl.compute(d)
+            d.act[self.ctrl.actadr] = np.minimum(self.ctrl.a, self.ctrl.amax)
+            mujoco.mj_forward(m, d)
+        self.log(f"시작: {act.name}")
+
+    # ------------------------------------------------------------------
+    def _build_props(self):
+        """user_scn 에 그릴 소품 목록 (debug/view 에서 그림)."""
+        d = self.d
+        P = []
+        hands = [d.mocap_pos[self.gm.support_mocap[s]].copy() for s in self.active_supports if s.startswith("hand")]
+        prop = self.act.prop
+        if prop == "bar" and hands:
+            c = np.mean(hands, axis=0)
+            z = max(h[2] for h in hands) + 0.02
+            a = c.copy(); a[0] -= 0.75; a[2] = z
+            b = c.copy(); b[0] += 0.75; b[2] = z
+            P.append(dict(kind="capsule", a=a, b=b, r=0.016, rgba=(0.75, 0.75, 0.8, 1)))
+            for x in (a, b):
+                P.append(dict(kind="capsule", a=np.array([x[0], x[1], 0]), b=x, r=0.03, rgba=(0.3, 0.3, 0.35, 1)))
+        elif prop == "parallettes":
+            for h in hands:
+                top = h.copy(); top[2] -= 0.02
+                a = top + [0, 0.15, 0]; b = top - [0, 0.15, 0]
+                P.append(dict(kind="capsule", a=a, b=b, r=0.017, rgba=(0.9, 0.55, 0.15, 1)))
+                for x in (a, b):
+                    P.append(dict(kind="capsule", a=np.array([x[0], x[1], 0.0]), b=x, r=0.012, rgba=(0.25, 0.25, 0.25, 1)))
+        elif prop == "pole" and hands:
+            c = np.mean(hands, axis=0)
+            P.append(dict(kind="capsule", a=np.array([c[0], c[1], 0]), b=np.array([c[0], c[1], max(3.0, c[2] + 1)]), r=0.022, rgba=(0.8, 0.8, 0.85, 1)))
+        elif prop == "bench":
+            # 패드: 골반~머리 아래, 몸통 등 쪽으로 12 cm 아래. 다리 2개
+            tb, pb, hb = self.gm.body("torso"), self.gm.pelvis, self.gm.body("head")
+            zt = d.xpos[tb][2] - 0.13
+            a = d.xpos[pb].copy(); a[2] = zt
+            b = d.xpos[hb].copy(); b[2] = zt
+            v = b - a; v /= max(np.linalg.norm(v), 1e-6)
+            a -= 0.10 * v; b -= 0.05 * v
+            P.append(dict(kind="capsule", a=a, b=b, r=0.07, rgba=(0.12, 0.12, 0.14, 1)))
+            for x in (a + 0.12 * v, b - 0.12 * v):
+                P.append(dict(kind="capsule", a=np.array([x[0], x[1], 0.0]), b=x - [0, 0, 0.05], r=0.025, rgba=(0.35, 0.35, 0.38, 1)))
+        elif prop == "seat":
+            pb = self.gm.pelvis
+            c = d.xpos[pb].copy(); c[2] -= 0.12
+            P.append(dict(kind="capsule", a=c + [-0.18, 0, 0], b=c + [0.18, 0, 0], r=0.07, rgba=(0.12, 0.12, 0.14, 1)))
+            P.append(dict(kind="capsule", a=np.array([c[0], c[1], 0.0]), b=c - [0, 0, 0.05], r=0.03, rgba=(0.35, 0.35, 0.38, 1)))
+        elif prop == "rings":
+            for h in hands:
+                top = np.array([h[0], h[1], h[2] + 1.6])
+                P.append(dict(kind="capsule", a=h + [0, 0, 0.09], b=top, r=0.006, rgba=(0.9, 0.85, 0.6, 1)))
+                P.append(dict(kind="ring", c=h, r=0.09, rgba=(0.55, 0.35, 0.2, 1)))
+        self.props = P
+
+    # ------------------------------------------------------------------
+    def _target(self) -> np.ndarray:
+        if self.pose_override is not None:
+            return self.pose_override
+        fq = self.frames_q
+        if self.bike is not None:
+            return self.bike.target(self, self.t_act)
+        if self.act.kind == "skill" or len(fq) == 1:
+            return fq[0]
+        ph = (self.t_act * self.tempo / (self.act.period * self.period_scale)) % 1.0
+        n = len(fq)
+        # 0→n-1→0 왕복: 전체 동작에 코사인 가감속 1번 + 키프레임 사이 선형 (중간 키프레임에서 멈칫하지 않게)
+        u = 1 - abs(1 - 2 * ph)       # 0..1..0
+        x = (0.5 - 0.5 * np.cos(np.pi * u)) * (n - 1)
+        i = min(int(x), n - 2)
+        s = x - i
+        return (1 - s) * fq[i] + s * fq[i + 1]
+
+    def _ref_derivs(self):
+        """기준 궤적의 관절 속도·가속도 (중심 차분) → 제어기 피드포워드."""
+        c = self.ctrl
+        if self.pose_override is not None or (self.bike is None and (self.act.kind == "skill" or len(self.frames_q) < 2)):
+            c.qvel_ref[:] = 0.0
+            c.qacc_ref[:] = 0.0
+            return
+        if self.bike is not None:
+            vq, aq = self.bike.ref_derivs(self)
+            c.qvel_ref[:] = 0.0
+            c.qacc_ref[:] = 0.0
+            c.qvel_ref[c.hs_v] = vq[c.hs_q]
+            c.qacc_ref[c.hs_v] = aq[c.hs_q]
+            return
+        h = 0.02
+        t0 = self.t_act
+        q0 = self._target()
+        self.t_act = t0 + h
+        qp = self._target()
+        self.t_act = max(t0 - h, 0.0)
+        qm = self._target()
+        self.t_act = t0
+        c.qvel_ref[:] = 0.0
+        c.qacc_ref[:] = 0.0
+        c.qvel_ref[c.hs_v] = (qp[c.hs_q] - qm[c.hs_q]) / (2 * h)
+        c.qacc_ref[c.hs_v] = (qp[c.hs_q] - 2 * q0[c.hs_q] + qm[c.hs_q]) / (h * h)
+
+    def _stand_solve(self, act):
+        """두 발로 선 동작의 키프레임 보정 (자세 정의는 골반을 세운 채 관절각만 적으므로 그대로 쓰면
+        발이 기울거나 공중에 뜬 채 고정된다):
+          (1) 몸 전체를 앞뒤로 기울여(루트 피치) 발바닥을 선 자세와 같은 각도로 — 바닥에 평평하게
+          (2) 무게중심(기구 포함)이 발 중앙 위에 오도록 발목(정강이 기울기)·고관절(상체 숙임)을 양쪽 같이 조정
+        실제 사람도 스쿼트·데드리프트에서 정강이를 앞으로, 상체를 숙여 무게중심을 발 중앙에 둔다."""
+        m = self.m
+        sd = self.scratch
+        sides = ("_r", "_l")
+        calc = [self.gm.body("calcn" + s) for s in sides]
+        toes = [self.gm.body("toes" + s) for s in sides]
+        ank = [m.jnt_qposadr[self.jid["ankle_angle" + s]] for s in sides]
+        hip = [m.jnt_qposadr[self.jid["hip_flexion" + s]] for s in sides]
+        jr_a = m.jnt_range[self.jid["ankle_angle_r"]]
+        jr_h = m.jnt_range[self.jid["hip_flexion_r"]]
+
+        def kin(q):
+            sd.qpos[:] = q
+            mujoco.mj_kinematics(m, sd)
+            mujoco.mj_comPos(m, sd)
+
+        def foot_pitch(q):
+            kin(q)
+            v = np.mean([sd.xpos[t] - sd.xpos[c] for c, t in zip(calc, toes)], axis=0)
+            return float(np.arctan2(v[2], np.hypot(v[0], v[1])))
+
+        pitch0 = foot_pitch(m.key_qpos[0]) - getattr(self, "heel_pitch", 0.0)   # 선 자세의 발 각도 = '평평' (뒤꿈치 받침이면 그만큼 앞으로)
+
+        def rot_root(q, ang):
+            qr = np.array([np.cos(ang / 2), np.sin(ang / 2), 0.0, 0.0])   # 월드 x(좌우) 축 회전 = 앞뒤 기울기
+            out = q.copy()
+            nq = np.zeros(4)
+            mujoco.mju_mulQuat(nq, qr, q[3:7])
+            out[3:7] = nq / np.linalg.norm(nq)
+            return out
+
+        def flatten(q):
+            for _ in range(20):
+                e = foot_pitch(q) - pitch0
+                if abs(e) < 1e-4:
+                    break
+                g = (foot_pitch(rot_root(q, 1e-3)) - foot_pitch(q)) / 1e-3
+                q = rot_root(q, -e / (g if abs(g) > 1e-6 else 1.0))
+            return q
+
+        def com_off(q):
+            kin(q)
+            sp = np.mean([self.support_center(s, sd) for s in act.supports], axis=0)
+            return float((sd.subtree_com[self.gm.root_body] - sp)[1]) - getattr(self, "com_shift", 0.0)   # 앞뒤 (+ = 뒤꿈치 쪽), 기법의 균형점
+
+        def apply(q, da, dh):
+            q = q.copy()
+            q[ank] = np.clip(q[ank] + da, jr_a[0] + 0.02, jr_a[1] - 0.02)
+            q[hip] = np.clip(q[hip] + dh, jr_h[0] + 0.02, jr_h[1] - 0.02)
+            return flatten(self.ctrl.consistent(q))
+
+        new_frames, worst, tilt = [], 0.0, 0.0
+        for q0 in self.frames_q:
+            x = np.zeros(2)                               # (발목, 고관절) 보정량 rad
+            q = apply(q0, 0, 0)
+            for _ in range(15):
+                e = com_off(q)
+                if abs(e) < 0.004:
+                    break
+                J = np.array([(com_off(apply(q0, x[0] + 0.01, x[1])) - e) / 0.01,
+                              (com_off(apply(q0, x[0], x[1] + 0.01)) - e) / 0.01])
+                step = -J * e / max(J @ J, 1e-6)
+                x = x + np.clip(0.8 * step, -0.15, 0.15)
+                x = np.clip(x, -0.6, 0.6)
+                q = apply(q0, x[0], x[1])
+            worst = max(worst, abs(com_off(q)))
+            kin(q)
+            new_frames.append(q)
+        self.frames_q = new_frames
+        self.stand_fix = worst
+        self.log(f"선 자세 보정 (발바닥 평평 + 무게중심 발 중앙): 최대 오프셋 {worst*100:.1f} cm")
+
+    def _prebalance(self, act):
+        """키프레임마다 균형 관절을 가우스-뉴턴으로 조정해, 설계된 몸 방향(루트 쿼터니언)에서
+        무게중심의 수평 위치가 지지 중심과 일치하게 만든다."""
+        m = self.m
+        sd = self.scratch
+        sups = list(act.supports)
+        hang = act.prop in ("bar", "pole")
+        if sups[0].startswith("foot"):
+            cand = [f"ankle_angle{s[-2:]}" for s in sups] + ["hip_flexion_r", "hip_flexion_l", "flex_extension",
+                                                            "shoulder_elv_r", "shoulder_elv_l"]
+        elif hang:
+            cand = ["shoulder_elv_r", "shoulder_elv_l", "hip_flexion_r", "hip_flexion_l"]
+        else:
+            cand = ["shoulder_elv_r", "shoulder_elv_l", "hip_flexion_r", "hip_flexion_l", "flex_extension"]
+        idx = [m.jnt_qposadr[self.jid[n]] for n in cand if n in self.jid]
+        jids = [self.jid[n] for n in cand if n in self.jid]
+
+        def offset(q):
+            sd.qpos[:] = q
+            mujoco.mj_kinematics(m, sd)
+            mujoco.mj_comPos(m, sd)
+            sp = np.mean([self.support_center(s, sd) for s in sups], axis=0)
+            return (sd.subtree_com[self.gm.root_body] - sp)[:2]
+
+        new_frames = []
+        worst = 0.0
+        for q in self.frames_q:
+            q = q.copy()
+            q_orig = q.copy()
+            for _ in range(30):
+                e = offset(q)
+                if np.linalg.norm(e) < 0.004:
+                    break
+                Jc = np.zeros((2, len(idx)))
+                for k, qa in enumerate(idx):
+                    qq = q.copy(); qq[qa] += 0.01
+                    Jc[:, k] = (offset(qq) - e) / 0.01
+                dq = -Jc.T @ np.linalg.solve(Jc @ Jc.T + 1e-4 * np.eye(2), e)
+                for k, (qa, j) in enumerate(zip(idx, jids)):
+                    v = np.clip(q[qa] + 0.7 * dq[k], q_orig[qa] - np.radians(45), q_orig[qa] + np.radians(45))
+                    if m.jnt_limited[j]:
+                        v = np.clip(v, m.jnt_range[j, 0] + 0.02, m.jnt_range[j, 1] - 0.02)
+                    q[qa] = v
+                q = self.ctrl.consistent(q)
+            worst = max(worst, float(np.linalg.norm(offset(q))))
+            new_frames.append(q)
+        self.frames_q = new_frames
+        self.log(f"사전 균형: 무게중심-지지점 수평 오프셋 최대 {worst*100:.1f} cm")
+
+    def _balance(self):
+        """균형 반사: 지지점(손/발) 기준 무게중심 수평 오차를 지정 관절로 보정 (가우스-뉴턴)."""
+        if (not self.balance_reflex or not self.active_supports or not self.act.reflex
+                or "back" in self.active_supports or "seat" in self.active_supports):
+            self.bal_dq[:] = 0
+            self.balance_offset[:] = 0
+            return
+        m, d = self.m, self.d
+        sup_pos = np.mean([self.support_center(s) for s in self.active_supports], axis=0)
+        com = d.subtree_com[self.gm.root_body]
+        off = (com - sup_pos)[:2]
+        self.balance_offset[:2] = off
+        # 바닥 지지(발/평행봉)만 균형이 필요. 매달리기는 진자처럼 자연 안정
+        if self.act.prop in ("bar", "rings", "pole"):
+            self.bal_dq[:] = 0
+            return
+        cand = [n for n in ("ankle_angle_r", "ankle_angle_l", "hip_flexion_r", "hip_flexion_l", "flex_extension",
+                             "shoulder_elv_r", "shoulder_elv_l", "flexion_r", "flexion_l")]
+        # 지지 body 기준 COM 의 관절 미분 (유한차분, 지지 body 좌표계)
+        sd = self.scratch
+        b0 = self.gm.support_body[self.active_supports[0]]
+
+        def rel_com(q):
+            sd.qpos[:] = q
+            mujoco.mj_kinematics(m, sd)
+            mujoco.mj_comPos(m, sd)
+            Rb = sd.xmat[b0].reshape(3, 3)
+            sp = np.mean([self.support_center(s, sd) for s in self.active_supports], axis=0)
+            # 지지 body 의 실제 월드 자세로 되돌린 상대 COM (수평)
+            rel = Rb.T @ (sd.subtree_com[self.gm.root_body] - sp)
+            return d.xmat[b0].reshape(3, 3) @ rel
+
+        base = rel_com(d.qpos)
+        cols, qadrs = [], []
+        eps = 0.02
+        for n in cand:
+            j = self.jid.get(n)
+            if j is None:
+                continue
+            qa = m.jnt_qposadr[j]
+            if qa not in self.driven_q and n not in ("ankle_angle_r", "ankle_angle_l"):
+                continue
+            q = d.qpos.copy(); q[qa] += eps
+            cols.append((rel_com(q) - base)[:2] / eps)
+            qadrs.append(qa)
+        if not cols:
+            return
+        Jc = np.array(cols).T  # 2 x k
+        self.bal_int = np.clip(self.bal_int + off * 0.01, -0.1, 0.1)
+        err = off + 0.5 * self.bal_int
+        dq = -Jc.T @ np.linalg.solve(Jc @ Jc.T + 1e-3 * np.eye(2), err) * self.balance_gain
+        self.bal_dq[:] = 0
+        self.bal_dq[qadrs] = np.clip(dq, -0.26, 0.26)
+
+    def support_center(self, s: str, d=None) -> np.ndarray:
+        """지지 압력 중심 기준점: 발 = 뒤꿈치~발가락 중간, 손 = 손바닥."""
+        d = d or self.d
+        p = d.xpos[self.gm.support_body[s]]
+        if s.startswith("foot"):
+            toes = self.gm.body("toes" + s[-2:])
+            return 0.5 * (p + d.xpos[toes])
+        return p.copy()
+
+    def _sync_supports(self):
+        self.ctrl.supports = [(self.gm.support_body[s], self.sup_kind[s]) for s in self.active_supports]
+        self.ctrl.support_tan = [self.foot_tan_reg if s.startswith("foot") else
+                                 (self.bike_dev.hand_reg if s.startswith("hand") and getattr(self, "bike", None) is not None else 1.0)
+                                 for s in self.active_supports]
+        if getattr(self, "bike", None) is not None:
+            for s in ("r", "l"):
+                self.ctrl.supports.append((self.gm.body("calcn_" + s), "pedal", self.gm.bike_pedal[s],
+                                           self.m.body_pos[self.gm.body("toes_" + s)].copy()))   # 발볼 점 (발 좌표계)
+                self.ctrl.support_tan.append(1.0)
+
+    def release(self, s: str):
+        if s in self.active_supports:
+            self.d.eq_active[self.sup_eq[s]] = 0
+            self.active_supports.remove(s)
+            self._sync_supports()
+            self.log(f"{s} 놓음")
+
+    def _support_forces(self):
+        m, d = self.m, self.d
+        self.balance_ratio = {}
+        self.grip_load = {}
+        self.sup_force_vec = {}
+        if d.nefc == 0:
+            return
+        eqmask = d.efc_type == mujoco.mjtConstraint.mjCNSTR_EQUALITY
+        amax = self.phys.amax()
+        gi = self.anat.group_index(GRIP_GROUP)
+        for s in self.active_supports:
+            e = self.sup_eq[s]
+            rows = np.where(eqmask & (d.efc_id == e))[0]
+            if len(rows) < 3:
+                continue
+            f = d.efc_force[rows[:3]]
+            self.sup_force_vec[s] = f.copy()
+            # 발이 바닥을 '당기는지'는 용접 힘 + 같은 발의 바닥 접촉 힘(항상 미는 방향) 합으로 판정
+            # (발바닥 접촉이 체중 일부를 받으면 용접 힘만 보면 음수로 보여도 실제로는 밀고 있음)
+            if s.startswith("foot") and f[2] + self._foot_contact_up(s) < -0.05 * self.gm.total_mass * 9.81:
+                self.unphys_pull += self.m.opt.timestep * self.ctrl_every   # 발이 바닥을 끌어당김 (불가능)
+            tq = d.efc_force[rows[3:6]] if len(rows) >= 6 else np.zeros(3)
+            # 압력중심 기준점으로 모멘트 이동: τc = τo − (c − o) × f
+            off = self.support_center(s) - d.xpos[self.gm.support_body[s]]
+            tq = tq - np.cross(off, f)
+            fn = abs(f[2]) + 1.0
+            if s.startswith("hand"):
+                side = 0 if s.endswith("_r") else 1
+                mem = self.anat.members[gi]
+                mem = mem[self.anat.side[mem] == side]
+                F0 = self.m.actuator_gainprm[self.ctrl.mus[mem], 2]
+                cap = 0.45 * float((F0 * amax[mem]).sum()) * self.effort
+                self.grip_cap[s] = cap
+                self.grip_load[s] = float(np.linalg.norm(f))
+            self.support_torque[s] = float(np.linalg.norm(tq[:2]))
+        self._zmp()
+
+    def _foot_contact_up(self, s: str) -> float:
+        """지지 발(뒤꿈치·발가락 하위 트리)의 바닥 접촉 수직 반력 합 (N, 위 방향)."""
+        m, d = self.m, self.d
+        side = s[-2:]
+        feet = {self.gm.body(n + side) for n in ("calcn", "toes", "talus") if mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n + side) >= 0}
+        up = 0.0
+        f6 = np.zeros(6)
+        for i in range(d.ncon):
+            c = d.contact[i]
+            b1, b2 = m.geom_bodyid[c.geom1], m.geom_bodyid[c.geom2]
+            if (b1 in feet and b2 == 0) or (b2 in feet and b1 == 0):
+                mujoco.mj_contactForce(m, d, i, f6)
+                up += abs(f6[0] * c.frame[2])          # 법선 힘(항상 밀어냄)의 수직 성분
+        return up
+
+    def _zmp(self):
+        """ZMP(영모멘트점)가 지지 다각형(손/발 영역의 볼록 껍질) 안에 있는지로 균형 판정."""
+        d = self.d
+        welds = [s for s in self.active_supports if self.sup_kind.get(s) == "weld"]
+        if not welds or "back" in self.active_supports or "seat" in self.active_supports:   # 벤치·의자에 앉거나 누우면 넘어질 일이 없음
+            self.zmp = None
+            return
+        com = d.subtree_com[self.gm.root_body]
+        v = d.subtree_linvel[self.gm.root_body].copy()
+        dt = self.m.opt.timestep * self.ctrl_every
+        acc = (v - self._prev_comvel) / dt if self._prev_comvel is not None else np.zeros(3)
+        self._prev_comvel = v
+        self._com_acc = 0.8 * self._com_acc + 0.2 * acc          # 저역 통과
+        g = 9.81 * self.gravity_scale
+        pts = np.array([self.support_center(s)[:2] for s in welds])
+        zground = float(np.mean([self.support_center(s)[2] for s in welds]))
+        h = max(0.05, com[2] - zground)
+        zmp = com[:2] - h / max(g + self._com_acc[2], 1.0) * self._com_acc[:2]
+        self.zmp = np.array([zmp[0], zmp[1], zground])
+        lim = np.mean([self.cop_limit_hand if s.startswith("hand") else self.cop_limit_foot for s in welds])
+        dist = _dist_to_hull(zmp, pts)
+        self.balance_ratio = {"ZMP": float(dist / lim)}
+
+    def _evaluate(self, dt):
+        q = self.d.qpos
+        tgt = self.ctrl.q_target
+        if len(self.driven_q):
+            e = np.degrees(np.abs(q[self.driven_q] - tgt[self.driven_q]))
+            if self.act.kind == "skill" and self.root_target:
+                # 기술은 몸 전체 방향도 중요 (예: 프론트 레버는 몸이 수평이어야 함) → 관절 3개 분 가중
+                v = np.zeros(3)
+                mujoco.mju_subQuat(v, self.root_target[0], q[3:7])
+                self.body_err = float(np.degrees(np.linalg.norm(v[:2]) if self.act.prop != "pole" else np.linalg.norm(v)))
+                e = np.concatenate([e, np.full(3, self.body_err)])
+            self.pose_err = float(np.sqrt(np.mean(e**2)))
+        balance_ok = all(r < 1.0 for r in self.balance_ratio.values()) if self.balance_ratio else True
+        # 관절 가동범위 끝(인대)에 체중을 싣고 버티는 것은 반칙
+        self.limit_load = 0.0
+        self.limit_joint = ""
+        d = self.d
+        if self.limit_check and d.nefc:
+            lm = np.where(d.efc_type == mujoco.mjtConstraint.mjCNSTR_LIMIT_JOINT)[0]
+            for r in lm:
+                j = int(d.efc_id[r])
+                if int(self.m.jnt_dofadr[j]) in self.light_dofs or j in self.limit_exempt:
+                    continue
+                if abs(d.efc_force[r]) > self.limit_load:
+                    self.limit_load = float(abs(d.efc_force[r]))
+                    self.limit_joint = mujoco.mj_id2name(self.m, mujoco.mjtObj.mjOBJ_JOINT, j) or ""
+        limit_ok = self.limit_load < self.limit_max
+        good = self.pose_err < self.act.tol_deg and balance_ok and limit_ok
+        if self.act.kind == "skill":
+            if good:
+                self.hold_time += dt
+                self.fail_time = 0.0
+            else:
+                self.fail_time += dt
+                if self.fail_time > 0.4:
+                    self.hold_time = 0.0
+            self.best_hold = max(self.best_hold, self.hold_time)
+            self.status = "버티는 중" if good else ("균형 상실" if not balance_ok else ("관절 한계에 기댐" if not limit_ok else "자세 무너짐"))
+            if self.hold_time >= self.act.hold and not self.result:
+                if self.assist <= 0.001 and not self.phys.god_mode:
+                    self.result = "성공"
+                    prev = self.phys.cleared.get(self.act.key, 0)
+                    self.phys.cleared[self.act.key] = max(prev, self.hold_time)
+                    self.log(f"★ {self.act.name} 성공! ({self.hold_time:.1f}s)")
+                else:
+                    self.result = "보조 성공"
+                    self.log(f"{self.act.name}: 보조/치트 사용 → 기록 안 됨")
+        else:
+            # 반복 진행도: 첫 키프레임 → 가장 먼 키프레임 투영
+            if len(self.frames_q) >= 2 and len(self.driven_q):
+                a = self.frames_q[0][self.driven_q]
+                b = self.frames_q[len(self.frames_q) // 2 if len(self.frames_q) > 2 else 1][self.driven_q]
+                if len(self.frames_q) > 2:
+                    b = self.frames_q[-1][self.driven_q]
+                v = b - a
+                self.progress = float(np.clip((q[self.driven_q] - a) @ v / max(v @ v, 1e-9), -0.2, 1.2))
+                if self.rep_state == 0 and self.progress > 0.8 and balance_ok:
+                    self.rep_state = 1
+                elif self.rep_state == 1 and self.progress < 0.2:
+                    self.rep_state = 0
+                    self.reps += 1
+                    best = self.phys.best_reps.get(self.act.key, 0)
+                    if self.assist <= 0.001 and not self.phys.god_mode and self.reps > best:
+                        self.phys.best_reps[self.act.key] = self.reps
+                    self.log(f"{self.act.name} {self.reps}회")
+            self.status = "좋음" if good else ("균형 상실" if not balance_ok else ("관절 한계에 기댐" if not limit_ok else "힘 부족/자세 오차"))
+
+    def _collapse_check(self, dt):
+        """넘어짐·자세 붕괴 감지: 균형(ZMP)이 지지면 밖으로 크게(2.5배) 나가거나 자세 오차가 60° 넘는 상태가 1초 이상이면
+        세트 실패로 보고 힘을 뺌 (자세 오차 기준 60°). 실제 사람은 실패하면 버티기를 멈춤 — 안 그러면 넘어진 채 최대 힘으로 버둥거려
+        대사 ~5 kW·머리 아래로 블랙아웃까지 감."""
+        if not self.collapse_detect or self.gave_up or self.phys.god_mode or self.t_act < 1.0:
+            return
+        zr = self.balance_ratio.get("ZMP", 0.0) if self.balance_ratio else 0.0
+        bad = zr > 2.5 or self.pose_err > 60.0      # 자세 오차 기준은 넉넉히 (컬처럼 빠른 동작의 지연을 붕괴로 오인하지 않게)
+        self._collapse_t = self._collapse_t + dt if bad else max(0.0, self._collapse_t - 2 * dt)
+        if self._collapse_t > 1.0:
+            self.gave_up = True
+            self.result = self.result or "실패 (자세 붕괴·넘어짐)"
+            self.log("자세가 무너져 세트 실패 — 힘을 뺌")
+
+    def _grip_check(self, dt):
+        if not self.grip_failure or self.phys.god_mode or self.t_act < 0.3:
+            return
+        # 손에 든 기구: 필요한 악력(무게 × 손 가속도 포함) > 악력 한계가 0.3초 이상이면 떨어뜨림
+        eq = self.body.equip
+        held = eq["eq_hand_r"] + eq["eq_hand_l"]
+        if self.equipment.cable is not None and not self.equipment.dropped:
+            # 케이블 손잡이: 장력 반씩 > 악력 한계가 0.3초 이상이면 놓침
+            amax = self.phys.amax()
+            gi = self.anat.group_index(GRIP_GROUP)
+            mem = self.anat.members[gi]
+            need = 0.5 * self.equipment.cable_T
+            over = False
+            for side in (0, 1):
+                ms = mem[self.anat.side[mem] == side]
+                cap = 0.45 * float((self.m.actuator_gainprm[self.ctrl.mus[ms], 2] * amax[ms]).sum()) * self.effort
+                self.grip_cap["eq_" + "rl"[side]] = cap
+                self.grip_load["eq_" + "rl"[side]] = need
+                over |= need > cap
+            self._grip_eq_t = self._grip_eq_t + dt if over else 0.0
+            if self._grip_eq_t > 0.3:
+                self.equipment.drop(self, "악력 한계 (케이블)")
+                self.result = self.result or "악력 실패"
+        if held > 0 and not self.equipment.dropped:
+            amax = self.phys.amax()
+            gi = self.anat.group_index(GRIP_GROUP)
+            over = False
+            for side, sk in ((0, "eq_hand_r"), (1, "eq_hand_l")):
+                mem = self.anat.members[gi]
+                mem = mem[self.anat.side[mem] == side]
+                cap = 0.45 * float((self.m.actuator_gainprm[self.ctrl.mus[mem], 2] * amax[mem]).sum()) * self.effort
+                b = self.body.bid["att_" + sk]
+                v = np.zeros(6)
+                mujoco.mj_objectVelocity(self.m, self.d, mujoco.mjtObj.mjOBJ_BODY, b, v, 0)
+                need = eq[sk] * (9.81 + abs(v[5]) * 3)
+                self.grip_cap["eq_" + sk[-1]] = cap
+                self.grip_load["eq_" + sk[-1]] = need
+                over |= need > cap
+            self._grip_eq_t = self._grip_eq_t + dt if over else 0.0
+            if self._grip_eq_t > 0.3:
+                self.equipment.drop(self, "악력 한계")
+                self.result = self.result or "악력 실패"
+        for s in list(self.active_supports):
+            if not s.startswith("hand") or s not in self.grip_load:
+                continue
+            if self.act.prop not in ("bar", "rings", "pole"):
+                continue
+            if self.grip_load[s] > self.grip_cap.get(s, 1e9):
+                self.d.eq_active[self.sup_eq[s]] = 0
+                self.active_supports.remove(s)
+                self._sync_supports()
+                self.log(f"악력 한계! {s} 놓침 ({self.grip_load[s]:.0f}N > {self.grip_cap.get(s, 0):.0f}N)")
+                self.result = self.result or "악력 실패"
+
+    # ------------------------------------------------------------------
+    def step_frame(self, wall_dt: float):
+        """화면 한 프레임 동안 물리를 진행."""
+        if self.paused:
+            return
+        m, d = self.m, self.d
+        t0 = time.perf_counter()
+        sim_dt = min(wall_dt, 1 / 30) * self.slowmo
+        n = max(1, int(round(sim_dt / m.opt.timestep)))
+        self._run_steps(n)
+        el = time.perf_counter() - t0
+        self.step_ms = el * 1000
+        self.rt_factor = (n * m.opt.timestep) / max(el, 1e-6)
+
+    def single_step(self, n=1):
+        self._run_steps(n)
+
+    def _run_steps(self, n):
+        m, d = self.m, self.d
+        m.opt.gravity[2] = -9.81 * self.gravity_scale
+        for _ in range(n):
+            k = int(round(d.time / m.opt.timestep))
+            if k % self.ctrl_every == 0:
+                dtc = m.opt.timestep * self.ctrl_every
+                if k % (self.ctrl_every * 5) == 0:
+                    self._balance()
+                tgt = self._target() + self.bal_dq
+                self.ctrl.set_target(tgt)
+                self._ref_derivs()
+                self.target_qpos = self.ctrl.q_target.copy()
+                self.ctrl.amax = self.phys.amax() * self.effort * (0.25 if self.gave_up else 1.0)
+                # 보조 밴드: 몸통에 위로 당기는 힘
+                d.xfrc_applied[:] = 0
+                if self.assist > 0:
+                    tb = self.gm.body("torso")
+                    d.xfrc_applied[tb, 2] = self.assist * self.gm.total_mass * 9.81 * self.gravity_scale
+                if self.bike is not None:
+                    self.bike.brake(self)                  # 에르고미터 브레이크 토크 (제어기 계획에도 들어감)
+                self.equipment._cab_applied = np.zeros((2, 3))   # 위에서 외력을 0 으로 지웠으니 다시 넣음
+                self.equipment.cable_apply(self)          # 케이블 머신 장력 (손에 외력, 물리 스텝마다 갱신)
+                if self.policy is not None:
+                    # 학습된 신경망이 운동 신경(근육 흥분도)을 직접 출력 — 피로·부상 상한(amax)은 몸이 정함
+                    u = np.asarray(self.policy(self), float)
+                    d.ctrl[:] = 0
+                    d.ctrl[self.ctrl.mus] = np.minimum(np.clip(u, 0, 1), self.ctrl.amax)
+                else:
+                    if self.equipment.cable is not None:
+                        self.ctrl.added_mass = self.equipment.plan_view(self)   # 계획: 정적 장력 + 스택 관성
+                        d.ctrl[:] = self.ctrl.compute(d)
+                        self.ctrl.added_mass = []
+                        self.equipment.cable_apply(self)                         # 물리: 실제 장력
+                    else:
+                        d.ctrl[:] = self.ctrl.compute(d)
+                    if self.record_teacher:
+                        from .learn import observe
+                        X, Y, net, beta, rng = self._teacher_log
+                        ob = observe(self)
+                        X.append(ob)
+                        Y.append(d.ctrl[self.ctrl.mus].copy())
+                        if net is not None and rng.random() < beta:
+                            d.ctrl[self.ctrl.mus] = np.minimum(net.forward(ob[None])[0], self.ctrl.amax)
+                ans = self.h.ans
+                if self.tremor_on and ans.tremor > 0:
+                    mu = self.ctrl.mus
+                    d.ctrl[mu] = np.clip(d.ctrl[mu] * (1 + self._trem_rng.normal(0, ans.tremor, len(mu))), 0, 1)
+                # 긴장도: 자세 오차 + 어려운 기술 (교감신경 입력)
+                ans.stress_in = float(np.clip(self.pose_err / 40.0, 0, 1)) * 0.7 + (0.3 if self.act.prebalance else 0.0)   # 자세 오차(도)
+                if self.breath_on:
+                    self.body.apply_breath(ans.diaphragm)
+                inv = self.h.joints.involuntary(len(self.ctrl.mus))       # 쥐·담 경직 = 비자발 근수축
+                if inv.any():
+                    mu = self.ctrl.mus
+                    d.ctrl[mu] = np.maximum(d.ctrl[mu], inv)
+                a = d.act[self.ctrl.actadr]
+                for msg in self.phys.update(a, dtc, d, self):
+                    self.log(msg)
+                    self.result = self.result or "부상"
+                self.h.joints.update(dtc, d, a, self)
+                while self.h.joints.events:
+                    self.log(self.h.joints.events.pop(0))
+                while self.h.events:
+                    self.log(self.h.events.pop(0))
+                if not self.h.blood.conscious and not self.result:
+                    self.result = "블랙아웃 (" + self.h.blood.cause + ")"
+                # 근육 온도 → 수축 속도 (Q10)
+                m.actuator_gainprm[self.ctrl.mus, 6] = self.body.vmax_gen * self.h.vmax_factor()
+                if k % (self.ctrl_every * 10) == 0:
+                    # 10 Hz: 살 긴장도, 혈류·장기·수분 질량 반영, 뇌 상태 → 제어 정밀도
+                    for name, idx in self.wob_muscles.items():
+                        self.body.tone[name] = float(a[idx].mean()) if len(idx) else 0.0
+                    self.body.apply_mass(self.phys.growth)
+                    if self._kp_start is not None and self.brain_ctrl:
+                        f = 0.6 + 0.4 * self.h.brain_index()
+                        self.ctrl.kp[:] = self._kp_start * f
+                        self.ctrl.kd[:] = 2 * self.damping * np.sqrt(self.ctrl.kp)
+                self._support_forces()
+                self._grip_check(dtc)
+                self._evaluate(dtc)
+                self._collapse_check(dtc)
+                if self.bike is not None:
+                    self.bike.update(self, dtc)
+                    self.reps = int(max(0.0, self.bike.rev))
+                if self.session is not None and not self.session.done:
+                    self.session.tick(self, dtc)
+                self.session_work += float(np.abs(d.actuator_force[self.ctrl.mus] * d.actuator_velocity[self.ctrl.mus]).sum()) * dtc
+                self.history.append(dict(t=d.time, err=self.pose_err, act=float(a.mean()), maxact=float(a.max()),
+                                         fat=float(self.phys.fatigue.mean()), solve=self.ctrl.solve_ms,
+                                         prog=self.progress, hold=self.hold_time, hr=self.h.hr, tcore=self.h.T_core,
+                                         tmus=self.h.T_muscle, S=self.h.ans.S, P=self.h.ans.P, adr=self.h.ans.adr,
+                                         glu=self.h.ans.G, map=self.h.ans.map, sao2=self.h.blood.SaO2,
+                                         brain=self.h.blood.brain_o2, lac=self.h.blood.lactate, gz=self.h.Gz,
+                                         vision=self.h.blood.vision))
+            if self.freeze_root:
+                d.qvel[:6] = 0
+            if self.equipment.cable is not None:
+                self.equipment.cable_physics(self, m.opt.timestep)
+            if self.spine_passive and self._sp_dof >= 0:
+                ex = self.sp_th0 - d.qpos[self._sp_adr]                    # 문턱(−20°)을 넘은 굴곡 rad
+                d.qfrc_applied[self._sp_dof] = self.sp_A * (np.exp(self.sp_B * ex) - 1.0) if ex > 0 else 0.0
+            mujoco.mj_step(m, d)
+            for s in self.active_supports:   # 링 손잡이는 손의 수평 위치를 따라감 (줄 진자 근사)
+                if self.sup_kind[s] == "rope":
+                    mid = self.gm.support_mocap[s]
+                    d.mocap_pos[mid][:2] = d.xpos[self.gm.support_body[s]][:2]
+            self.t_act += m.opt.timestep
+        if not np.all(np.isfinite(d.qpos)):
+            self.log("수치 발산! 리셋")
+            self.start(self.act.key)
+
+    # ------------------------------------------------------------------
+    def rest(self):
+        dg, dfat = self.phys.rest()
+        top = np.argsort(-self.anat.group_mean(dg))[:3]
+        self.log(f"{self.phys.clock_str()}: 하루 마무리. 많이 성장: " + ", ".join(self.anat.labels[i] for i in top)
+                 + f" | 체지방 {dfat*1000:+.0f} g")
+        self.phys.save()
+        self.start(self.act.key)
+        return dg, dfat
+
+    def pass_time(self, hours: float, asleep: bool = False):
+        r = self.phys.pass_time(hours, asleep=asleep)
+        self.log(f"{hours:g}시간 경과 → {self.phys.clock_str()}  체지방 {r['dfat']*1000:+.0f} g")
+        self.start(self.act.key)
+        return r
+
+    def unlocked(self, act: Activity) -> bool:
+        return (not act.unlock) or (act.unlock in self.phys.cleared)
