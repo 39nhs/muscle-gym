@@ -281,7 +281,8 @@ class PhysioTabs:
                            "  자율신경·순환·호르몬은 신경망 밖(몸)에서 그대로 돌아감. 제어기를 먼저 흉내(행동 복제) → 진화 전략으로 개선"),
                   style="Dim.TLabel", justify="left").pack(anchor="w")
         rl = ttk.Frame(t); rl.pack(fill="x", pady=2)
-        self.cb_lmode = ttk.Combobox(rl, values=["기법 최적화", "자세 탐색", "근육 정책"], state="readonly", width=10)
+        self.cb_lmode = ttk.Combobox(rl, values=["기법 최적화", "생리 회귀 시험", "1RM 측정", "개인 보고서", "자세 탐색", "근육 정책"],
+                                     state="readonly", width=12)
         self.cb_lmode.set("기법 최적화")
         self.cb_lmode.pack(side="left")
         self.v_gens = tk.IntVar(value=10)
@@ -458,6 +459,22 @@ class PhysioTabs:
         with self.viewer.lock():
             self.w.phys.save(save)
         workers = max(1, (os.cpu_count() or 2) - 1)
+        mode_ = self.cb_lmode.get()
+        if mode_ == "생리 회귀 시험":
+            cmd = [sys.executable, "-m", "musclegym.validate", "--workers", str(workers), "--save", save]
+        elif mode_ == "1RM 측정":
+            cmd = [sys.executable, "-m", "musclegym.technique", "onerm", "back_squat", "front_squat", "deadlift", "bench_press",
+                   "--workers", str(workers)]
+        elif mode_ == "개인 보고서":
+            cmd = [sys.executable, "-m", "musclegym.report"]
+        if mode_ in ("생리 회귀 시험", "1RM 측정", "개인 보고서"):
+            env = dict(os.environ, OPENBLAS_NUM_THREADS="1", PYTHONIOENCODING="utf-8")
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            self._learn_log = os.path.join(tempfile.gettempdir(), "musclegym_learn.log")
+            self._learn_fp = open(self._learn_log, "w", encoding="utf-8")
+            self.learn_proc = subprocess.Popen(cmd, cwd=root, env=env, stdout=self._learn_fp, stderr=subprocess.STDOUT)
+            self.w.log(f"{mode_} 시작 (결과: ~/.muscle_gym)")
+            return
         if self.cb_lmode.get() == "기법 최적화":
             from .technique import knobs_for
             a = self.w.act

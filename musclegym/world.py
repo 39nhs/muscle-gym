@@ -143,6 +143,7 @@ class World:
         self._err_ema = 0.0
         self.task_space = True         # 무게중심 높이 과제 공간 추종 (두 발 반복 운동)
         self.foot_cop = True           # 발 반력을 발바닥 모서리 점 힘으로 (압력중심이 발바닥 안)
+        self.seat_cop = False          # 안장·의자도 좌골 네 점 힘으로 (실험)
         self.task_joints = ("knee_angle",)
         # 스쿼트 계열만: 데드리프트(힙힌지)는 무릎으로 높이를 맞추면 오히려 1RM 80 → 70 kg
         self.task_acts = ("squat", "back_squat", "front_squat", "goblet_squat")
@@ -710,6 +711,11 @@ class World:
                     lat = np.array([0.0, 0.0, 0.04])
                     heel = np.array([-0.02, -0.03, 0.0])
                     self.ctrl.foot_corners[b] = [heel + lat, heel - lat, toe + lat * 1.2, toe - lat * 1.2]
+            if self.seat_cop and "seat" in self.active_supports:
+                # 안장·의자: 좌골결절 근처 네 점이 밀기만 (골반 좌표: x 앞, y 위, z 옆) — 6 축 용접이면 계획이 안장을 당기고 비트는 힘을 씀
+                b = self.gm.support_body["seat"]
+                self.ctrl.unilateral.add(b)
+                self.ctrl.foot_corners[b] = [np.array([x_, -0.15, z_]) for x_ in (-0.12, -0.02) for z_ in (-0.07, 0.07)]
         self.ctrl.support_tan = [self.foot_tan_reg if s.startswith("foot") else
                                  (self.bike_dev.hand_reg if s.startswith("hand") and getattr(self, "bike", None) is not None else 1.0)
                                  for s in self.active_supports]

@@ -141,6 +141,8 @@ def _checks():
             ("맨몸 스쿼트 무릎 접촉력", lambda r: r["knee_BW"], (2.0, 3.5), "BW", "인공관절 계측 스쿼트 ~2.5–3 BW (Kutzner 2010)", True)]),
         "back_squat": (_set, dict(key="back_squat", kg=30.0), [
             ("백스쿼트 30 kg 반복", lambda r: r["reps"], (3, 4), "회", "비훈련 남성 1RM ~체중", False)]),
+        "back_squat_heavy": (_set, dict(key="back_squat", kg=50.0), [
+            ("백스쿼트 50 kg 반복 (무거운 무게)", lambda r: r["reps"], (2, 4), "회", "비훈련 남성 1RM 60–85 kg → 50 kg 여러 회 가능", False)]),
         "deadlift": (_set, dict(key="deadlift", kg=40.0), [
             ("데드리프트 40 kg 반복", lambda r: r["reps"], (3, 4), "회", "", False)]),
         "bench": (_set, dict(key="bench_press", kg=40.0), [
