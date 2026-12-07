@@ -499,6 +499,7 @@ def _evaluate(key, params, opts, t_wall):
         depth0 = _depth(w, act, _kin(w, w.frames_q[_bottom_index(w)]))
     E = 0.0
     errs, lum, knee, hip, zmp, kq, deps = [], [], [], [], [], [], []
+    shear = []
     an = w.anat
     F0 = w.m.actuator_gainprm[w.ctrl.mus, 2]
     stim = np.zeros(len(an.keys))
@@ -532,6 +533,7 @@ def _evaluate(key, params, opts, t_wall):
         E += w.phys.last_met_W * dt
         errs.append(w.pose_err)
         lum.append(J.load[ix["lumbar"]])
+        shear.append(getattr(J, "lumbar_shear", 0.0))
         knee.append(max(J.load[ix["knee_r"]], J.load[ix["knee_l"]]))
         hip.append(max(J.load[ix["hip_r"]], J.load[ix["hip_l"]]))
         zmp.append(w.balance_ratio.get("ZMP", 0.0) if w.balance_ratio else 0.0)
@@ -553,6 +555,7 @@ def _evaluate(key, params, opts, t_wall):
              stim={k: float(v / n) for k, v in zip(an.keys, stim)},
              depth_short=float(np.min(deps) - depth0) if deps else 0.0,
              # 관절 마모: 측정 구간 연골 구조 손상(거의 영구, 하중^6 누적)·단기 압축(수 시간 회복) 증가 — 1회당, ×10⁹·×10⁶
+             lumbar_shear_N=float(np.percentile(shear, 98)) if shear else 0.0,
              wear=float((J.cart - cart0).sum() / max(N, 1) * 1e9) if cart0 is not None and not bike else 0.0,
              comp=float((J.comp - comp0).sum() / max(N, 1) * 1e6) if comp0 is not None and not bike else 0.0)
     failed = not errs or (w.result.startswith(("실패", "블랙아웃")) or w.result in ("부상", "악력 실패"))
@@ -599,6 +602,7 @@ def cost(r, objective="energy", ref=None):
     else:
         base = r["E_rep"]
     pen = 1.0 + 0.03 * max(0.0, r["err"] - 8.0) + 0.5 * r.get("limit_frac", 0.0)
+    pen += 1.0 * max(0.0, r.get("lumbar_shear_N", 0.0) / 1000.0 - 1.0)     # 요추 전단 1000 N 초과 (McGill 2002) 벌점
     if ref and not ref.get("fail"):
         keys = ("knee_BW",) if "P_W" in r else ("lumbar_N", "knee_BW", "hip_BW")
         for k in keys:
@@ -628,7 +632,7 @@ def _line(r, bike):
         return (f"대사 {r['met_W']:.0f} W / 출력 {r['P_W']:.0f} W → 효율 {r['eff']*100:.1f} %, 케이던스 {r['cadence']:.0f}, "
                 f"무릎 {r['knee_min']:.0f}–{r['knee_max']:.0f}° · 무릎 부하 {r['knee_BW']:.1f} BW")
     return (f"1회 {r['E_rep']:.0f} J (대사 {r['met_W']:.0f} W) · 요추 {r['lumbar_N']:.0f} N · 무릎 {r['knee_BW']:.1f} BW · 마모 {r.get('wear', 0):.2f} · "
-            f"고관절 {r['hip_BW']:.1f} BW · 오차 {r['err']:.1f}° · 깊이 {r['depth_short']*100:+.1f} cm"
+            f"고관절 {r['hip_BW']:.1f} BW · 전단 {r.get('lumbar_shear_N', 0):.0f} N · 오차 {r['err']:.1f}° · 깊이 {r['depth_short']*100:+.1f} cm"
             + (f" · 바-정강이 {r['bar_shin']*100:.1f} cm" if r.get("bar_shin", 1.0) < 0.9 else ""))
 
 

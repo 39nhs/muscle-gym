@@ -161,12 +161,21 @@ class JointHealth:
                 if bb in self.sub[gi]:
                     Fv = Fv - f
             ext[gi] = np.linalg.norm(Fv)
+            if JKEYS[gi] == "lumbar":
+                # L5/S1: 외부 힘을 디스크 축(L5 의 몸 y 축) 방향 = 압박, 수직 = 전단으로 나눔.
+                # 전단 한계 ~1000 N (반복 작업 500 N, McGill 2002) — 압박보다 먼저 다치는 경우가 많음
+                u = d.xmat[b].reshape(3, 3)[:, 1]
+                fa = float(Fv @ u)
+                self.lumbar_shear = float(np.linalg.norm(Fv - fa * u))
+                self._lumbar_axial_ext = abs(fa)
         # 근육 성분 = 순 관절 토크 ÷ 유효 모멘트암 (최소 동시수축) + 동시수축 일부.
         # 제어기가 길항근을 실제보다 많이 같이 쓰므로, 건너는 근육 힘 전부를 더하면 문헌보다 몇 배 커짐.
         tau = np.array([np.linalg.norm(d.qfrc_actuator[self.dofs[k]]) if self.dofs[k] else 0.0 for k in JKEYS])
         net = tau / self.r_eff
         co = np.maximum(0.0, self.cross.astype(float) @ F - net)
         raw = (ext + net + 0.1 * co) / BW
+        li = JKEYS.index("lumbar")
+        self.lumbar_comp = float(getattr(self, "_lumbar_axial_ext", 0.0) + net[li] + 0.1 * co[li])   # 근육 힘은 대부분 척추를 따라 → 압박
         self.parts = (ext / BW, net / BW, 0.1 * co / BW)
         # 0.2 s 평활 (수치 접촉 충격 제외), 자세를 막 놓은 첫 1초는 반영 안 함
         self.load += (raw - self.load) * (1 - np.exp(-dt / 0.2))
