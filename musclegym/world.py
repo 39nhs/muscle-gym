@@ -137,6 +137,10 @@ class World:
         self.technique = {"front_squat": {"heel": 0.0}}
         self.period_scale = 1.0        # 기법 템포: 1회 시간 배율
         self.lam_da_default = 1e-3     # 근육 활성 매끄러움 (채터링 억제)
+        self.effort_adapt = False      # 노력 적응 (실험, 기본 끔): 오차가 커진 뒤 강도를 올리면 이미 늦음 (45 kg 바닥 전환은 0.3 초 안에 무너짐)
+        self.effort_e0, self.effort_max = 8.0, 2.5
+        self.effort_mult = 1.0
+        self._err_ema = 0.0
         # 굴곡-이완: 허리를 깊이 굽히면 인대·흉요근막·디스크가 수동 신전 모멘트를 냄 (지수형, 최대 굴곡 근처 50–80 Nm —
         # McGill & Kippers 1994, Adams & Dolan 1996). 몸통 굴곡 자유도(flex_extension, L1–L5 를 구속으로 같이 움직임)에 매 물리 스텝.
         # 제어기는 외력 항(qfrc_applied)을 계획에 넣으므로 근육 계획도 이 수동 모멘트를 앎
@@ -373,6 +377,8 @@ class World:
         self.result = ""
         self.gave_up = False
         self._collapse_t = 0.0
+        self._err_ema = 0.0
+        self.effort_mult = 1.0
         self.bal_dq[:] = 0
         self.bal_int[:] = 0
         self._prev_comvel = None
@@ -681,6 +687,8 @@ class World:
 
     def _sync_supports(self):
         self.ctrl.supports = [(self.gm.support_body[s], self.sup_kind[s]) for s in self.active_supports]
+        # 한쪽 방향 지지: 발은 바닥을 밀기만 (수직 반력 ≥ 0) — 용접 구속이라 계획이 '바닥을 당기는' 힘을 고를 수 있었음
+        self.ctrl.unilateral = {self.gm.support_body[s] for s in self.active_supports if s.startswith("foot")}
         self.ctrl.support_tan = [self.foot_tan_reg if s.startswith("foot") else
                                  (self.bike_dev.hand_reg if s.startswith("hand") and getattr(self, "bike", None) is not None else 1.0)
                                  for s in self.active_supports]
@@ -998,9 +1006,16 @@ class World:
                     for name, idx in self.wob_muscles.items():
                         self.body.tone[name] = float(a[idx].mean()) if len(idx) else 0.0
                     self.body.apply_mass(self.phys.growth)
-                    if self._kp_start is not None and self.brain_ctrl:
-                        f = 0.6 + 0.4 * self.h.brain_index()
-                        self.ctrl.kp[:] = self._kp_start * f
+                    # 노력 적응: 무게에 밀려 자세 오차가 평소(~8°)보다 커지면 그만큼 더 세게 추종 (사람도 밀릴 때만 힘을 더 줌).
+                    # 추종을 항상 세게(kp 300) 하면 30 kg 대사가 2.5 배(동시수축), 약하게(150) 두면 45 kg 바닥 전환에서 가라앉아 무너짐
+                    self._err_ema += (self.pose_err - self._err_ema) * 0.3
+                    if self._kp_start is not None:
+                        f = (0.6 + 0.4 * self.h.brain_index()) if self.brain_ctrl else 1.0
+                        mult = 1.0
+                        if self.effort_adapt and self.bike is None and not self.gave_up:
+                            mult = float(np.clip(1.0 + (self._err_ema - self.effort_e0) / self.effort_e0, 1.0, self.effort_max))
+                        self.effort_mult = mult
+                        self.ctrl.kp[:] = self._kp_start * f * mult
                         self.ctrl.kd[:] = 2 * self.damping * np.sqrt(self.ctrl.kp)
                 self._support_forces()
                 self._grip_check(dtc)

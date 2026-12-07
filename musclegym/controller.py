@@ -80,6 +80,7 @@ class MuscleController:
         self.lam_a = 2e-5            # 근육 활성도 정규화 (작을수록 힘 분배가 정확)
         self.lam_z = 1e-5            # 지지 반력 정규화 (내력으로 관절 토크를 '속이는' 것 방지)
         self.iters = 40
+        self.unilateral = set()           # 바닥을 밀기만 하는 지지 body (수직 반력 하한 0)
         self.lam_da = 1e-3                # 활성도 변화 벌점 λ(a − a_prev)²: 틱마다 근육이 켜졌다 꺼지는 떨림(채터링) 억제
                                           # 백스쿼트 30 kg: 틱당 |Δa| 3.2e-3 → 0.85e-3 (−73 %), 떨림이 낭비하던 대사 724 → 627 W (−13 %), 자세 오차 +1°
         self.as_release = 0               # KKT 위반 변수 해제: 0 = 모두 한꺼번에, k > 0 = 기울기가 가장 큰 k 개만 (순환 방지)
@@ -204,6 +205,7 @@ class MuscleController:
         # 지지 구속 야코비안
         Js = []
         regz = []
+        fz_idx = []                       # 한쪽 방향 지지의 수직 반력 변수 위치
         tanw = self.support_tan if len(self.support_tan) == len(self.supports) else [1.0] * len(self.supports)
         for sup, tw in zip(self.supports, tanw):
             b, kind = sup[0], sup[1]
@@ -221,6 +223,8 @@ class MuscleController:
             elif kind == "rope":
                 Js.append(jp[2:3]); regz += [self.lam_z]
             else:
+                if b in self.unilateral:
+                    fz_idx.append(len(regz) + 2)          # 용접 지지의 [Fx, Fy, Fz, τ…] 중 Fz (월드 z)
                 Js.append(np.vstack([jp, jr])); regz += [self.lam_z * tw, self.lam_z * tw, self.lam_z] + [self.lam_rot] * 3
         J = (np.vstack(Js) @ T) if Js else np.zeros((0, self.nind))
         nz = J.shape[0]
@@ -266,6 +270,8 @@ class MuscleController:
         nvar = self.nmus + nz + self.nfree
         lo = np.full(nvar, -np.inf); hi = np.full(nvar, np.inf)
         lo[:self.nmus] = 0.0; hi[:self.nmus] = self.amax
+        for i in fz_idx:
+            lo[self.nmus + i] = 0.0                       # 발이 바닥을 당길 수 없음
         if self.manual is not None or not self.enabled:
             a_fix = np.clip(self.manual, 0, self.amax) if self.manual is not None else np.zeros(self.nmus)
             lo[:self.nmus] = hi[:self.nmus] = a_fix
