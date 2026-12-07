@@ -83,6 +83,7 @@ class MuscleController:
         self.unilateral = set()           # 바닥을 밀기만 하는 지지 body (수직 반력 하한 0)
         # 발바닥 모서리 점 (body → 국소 좌표 목록): 발 반력을 모서리 점 힘들(각 수직 ≥ 0)로 → 압력중심이 발바닥 안에만 (토크 '접착' 없음)
         self.foot_corners = {}
+        self.friction_mu = 0.8            # 신발–바닥 마찰계수 (발 모서리 점 힘의 마찰 피라미드). 0 이면 접선은 정규화로만
         # 과제 공간 추종: 몸 무게중심(기구 포함)의 높이를 직접 추종 — 관절마다 따로 추종하면 무거울 때 하강을 제때 못 멈춰 가라앉음.
         # task = (z_ref, vz_ref, az_ref, 발 body 목록) 은 world 가 매 제어 틱 채움. None 이면 끔
         self.task = None
@@ -91,6 +92,7 @@ class MuscleController:
         self.task_clip = 30.0             # 보정 관절 가속 상한 rad/s²
         self.task_dofs = np.zeros(0, int)       # 보정을 나눌 독립 좌표 열 (다리·몸통)
         self.task_err = 0.0
+        self.mass_reg = False              # 활성 정규화를 근육 질량으로 가중 (실험)
         self.lam_da = 1e-3                # 활성도 변화 벌점 λ(a − a_prev)²: 틱마다 근육이 켜졌다 꺼지는 떨림(채터링) 억제
                                           # 백스쿼트 30 kg: 틱당 |Δa| 3.2e-3 → 0.85e-3 (−73 %), 떨림이 낭비하던 대사 724 → 627 W (−13 %), 자세 오차 +1°
         self.as_release = 0               # KKT 위반 변수 해제: 0 = 모두 한꺼번에, k > 0 = 기울기가 가장 큰 k 개만 (순환 방지)
@@ -241,9 +243,18 @@ class MuscleController:
                     for off in corners:
                         jc_ = np.zeros((3, m.nv))
                         mujoco.mj_jac(m, d, jc_, None, d.xpos[b] + R @ off, b)
-                        fz_idx.append(len(regz) + 2)
-                        Jf.append(jc_)
-                        regz += [self.lam_z * tw, self.lam_z * tw, self.lam_z]
+                        if self.friction_mu > 0:
+                            # 마찰 피라미드: 힘 = Σ β_k (수직 + μ·접선_k), β_k ≥ 0 → 미끄러지지 않는 힘만 (|Fx|,|Fy| ≤ μ Fz)
+                            mu = self.friction_mu
+                            for tdir in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                                dvec = np.array([mu * tdir[0], mu * tdir[1], 1.0])
+                                fz_idx.append(len(regz))
+                                Jf.append((dvec @ jc_)[None, :])
+                                regz.append(self.lam_z)
+                        else:
+                            fz_idx.append(len(regz) + 2)
+                            Jf.append(jc_)
+                            regz += [self.lam_z * tw, self.lam_z * tw, self.lam_z]
                     continue
                 if b in self.unilateral:
                     fz_idx.append(len(regz) + 2)          # 용접 지지의 [Fx, Fy, Fz, τ…] 중 Fz (월드 z)
@@ -313,7 +324,12 @@ class MuscleController:
             Ab = np.vstack([top, bot]); bb = np.concatenate([rhs, (bvec - J @ qd) * self.loop_weight])
         else:
             Ab, bb = top, rhs
-        reg = np.concatenate([np.full(self.nmus, self.lam_a), np.array(regz, dtype=float) * sc_l**2, np.full(self.nfree, 1e-8)])
+        lam_mus = np.full(self.nmus, self.lam_a)
+        if self.mass_reg and self.mus_mass is not None and float(self.mus_mass.sum()) > 0:
+            # 근육 부피(질량) 가중 활성 비용 Σ m_i a_i² (평균 1): 큰 근육을 쓰는 비용이 더 큼 — 같은 비용이면 작은 근육을 많이 섞음
+            mm = self.mus_mass / max(float(self.mus_mass.mean()), 1e-9)
+            lam_mus = self.lam_a * np.clip(mm, 0.05, 20.0)
+        reg = np.concatenate([lam_mus, np.array(regz, dtype=float) * sc_l**2, np.full(self.nfree, 1e-8)])
         nvar = self.nmus + nf + self.nfree
         lo = np.full(nvar, -np.inf); hi = np.full(nvar, np.inf)
         lo[:self.nmus] = 0.0; hi[:self.nmus] = self.amax
