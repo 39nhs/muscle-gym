@@ -81,6 +81,14 @@ class MuscleController:
         self.lam_z = 1e-5            # 지지 반력 정규화 (내력으로 관절 토크를 '속이는' 것 방지)
         self.iters = 40
         self.unilateral = set()           # 바닥을 밀기만 하는 지지 body (수직 반력 하한 0)
+        # 과제 공간 추종: 몸 무게중심(기구 포함)의 높이를 직접 추종 — 관절마다 따로 추종하면 무거울 때 하강을 제때 못 멈춰 가라앉음.
+        # task = (z_ref, vz_ref, az_ref, 발 body 목록) 은 world 가 매 제어 틱 채움. None 이면 끔
+        self.task = None
+        self.task_kp, self.task_kd = 300.0, 34.6       # 300: 백스쿼트 45 kg 성공(관절 추종만으론 실패), 30 kg 대사 +7.5 % (600 은 더 나쁨)
+        self.task_damp = 0.05             # m²/rad² (무릎 2개 × ~0.15 m/rad 기준 → 굽힌 자세에선 거의 영향 없음)
+        self.task_clip = 30.0             # 보정 관절 가속 상한 rad/s²
+        self.task_dofs = np.zeros(0, int)       # 보정을 나눌 독립 좌표 열 (다리·몸통)
+        self.task_err = 0.0
         self.lam_da = 1e-3                # 활성도 변화 벌점 λ(a − a_prev)²: 틱마다 근육이 켜졌다 꺼지는 떨림(채터링) 억제
                                           # 백스쿼트 30 kg: 틱당 |Δa| 3.2e-3 → 0.85e-3 (−73 %), 떨림이 낭비하던 대사 724 → 627 W (−13 %), 자세 오차 +1°
         self.as_release = 0               # KKT 위반 변수 해제: 0 = 모두 한꺼번에, k > 0 = 기울기가 가장 큰 k 개만 (순환 방지)
@@ -236,7 +244,28 @@ class MuscleController:
             JW = J / w
             S = JW @ J.T + 1e-6 * np.eye(nz)
             bvec = -20.0 * (J @ d.qvel[self.ind])
+            qd_pre = qd.copy()
             qd = qd - JW.T @ np.linalg.solve(S, J @ qd - bvec)
+            if self.task is not None and len(self.task_dofs):
+                z_ref, vz_ref, az_ref, feet = self.task
+                jc = np.zeros((3, m.nv))
+                mujoco.mj_jacSubtreeCom(m, d, jc, self.gm.root_body)
+                Jz = (jc[2] @ T)
+                fz = float(np.mean([d.xpos[b][2] for b in feet])) if feet else 0.0
+                z = float(d.subtree_com[self.gm.root_body][2]) - fz
+                vz = float(jc[2] @ d.qvel)
+                Jz_eff = Jz - (Jz @ JW.T) @ np.linalg.solve(S, J)          # 지지 구속 투영 뒤의 무게중심 수직 야코비안
+                # 관절 추종 위에 '무게중심 높이 오차' 보정만 더함 (관절 PD 의 수직 성분을 대체하지 않음)
+                da = az_ref + self.task_kp * (z_ref - z) + self.task_kd * (vz_ref - vz)
+                g = np.zeros_like(Jz_eff)
+                g[self.task_dofs] = Jz_eff[self.task_dofs]
+                den = float(Jz_eff @ g)
+                if den > 1e-9:
+                    # 감쇠 최소제곱: 무릎이 거의 펴지면 무게중심 높이가 관절에 둔감(야코비안 ≈ 0) → 오차 ÷ 0 으로 폭주하지 않게
+                    dq = g * (da / (den + self.task_damp))
+                    dq = np.clip(dq, -self.task_clip, self.task_clip)
+                    qd = qd + dq - JW.T @ np.linalg.solve(S, J @ dq)          # 투영 후 무게중심 가속이 정확히 da 만큼 바뀜
+                self.task_err = z_ref - z
         else:
             bvec = np.zeros(0)
         h = Mr @ qd + cr

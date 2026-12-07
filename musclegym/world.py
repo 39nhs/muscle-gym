@@ -141,6 +141,13 @@ class World:
         self.effort_e0, self.effort_max = 8.0, 2.5
         self.effort_mult = 1.0
         self._err_ema = 0.0
+        self.task_space = True         # 무게중심 높이 과제 공간 추종 (두 발 반복 운동)
+        self.task_joints = ("knee_angle",)
+        # 스쿼트 계열만: 데드리프트(힙힌지)는 무릎으로 높이를 맞추면 오히려 1RM 80 → 70 kg
+        self.task_acts = ("squat", "back_squat", "front_squat", "goblet_squat")
+        self.task_ff = 0.0
+        self._task_z = None
+        self._task_v = self._task_vf = self._task_af = 0.0
         # 굴곡-이완: 허리를 깊이 굽히면 인대·흉요근막·디스크가 수동 신전 모멘트를 냄 (지수형, 최대 굴곡 근처 50–80 Nm —
         # McGill & Kippers 1994, Adams & Dolan 1996). 몸통 굴곡 자유도(flex_extension, L1–L5 를 구속으로 같이 움직임)에 매 물리 스텝.
         # 제어기는 외력 항(qfrc_applied)을 계획에 넣으므로 근육 계획도 이 수동 모멘트를 앎
@@ -379,6 +386,9 @@ class World:
         self._collapse_t = 0.0
         self._err_ema = 0.0
         self.effort_mult = 1.0
+        self._task_z = None
+        self._task_v = self._task_vf = self._task_af = 0.0
+        self.ctrl.task = None
         self.bal_dq[:] = 0
         self.bal_int[:] = 0
         self._prev_comvel = None
@@ -847,6 +857,33 @@ class World:
                     self.log(f"{self.act.name} {self.reps}회")
             self.status = "좋음" if good else ("균형 상실" if not balance_ok else ("관절 한계에 기댐" if not limit_ok else "힘 부족/자세 오차"))
 
+    def _task_ref(self, tgt, dt):
+        """과제 공간 목표: 목표 자세의 무게중심 높이(발 기준), 그 속도·가속(제어 틱 차분, 평활). 두 발로 서는 반복 운동만."""
+        c = self.ctrl
+        if (not self.task_space or self.act.key not in self.task_acts or self.act.kind == "skill"
+                or set(self.act.supports) != {"foot_r", "foot_l"} or self.bike is not None):
+            c.task = None
+            return
+        sd = self.scratch
+        sd.qpos[:] = tgt
+        mujoco.mj_kinematics(self.m, sd)
+        mujoco.mj_comPos(self.m, sd)
+        feet = [self.gm.support_body[s] for s in ("foot_r", "foot_l")]
+        z = float(sd.subtree_com[self.gm.root_body][2]) - float(np.mean([sd.xpos[b][2] for b in feet]))
+        if self._task_z is None:
+            self._task_z, self._task_v = z, 0.0
+        v = (z - self._task_z) / max(dt, 1e-6)
+        a = (v - self._task_v) / max(dt, 1e-6)
+        self._task_vf += (v - self._task_vf) * 0.5
+        self._task_af += (a - self._task_af) * 0.2
+        self._task_z, self._task_v = z, v
+        if not len(c.task_dofs):
+            names = [n + s for n in self.task_joints for s in ("_r", "_l")]
+            dofs = [int(self.m.jnt_dofadr[self.jid[n]]) for n in names if n in self.jid]
+            col = {int(v_): i for i, v_ in enumerate(c.ind)}
+            c.task_dofs = np.array([col[d_] for d_ in dofs if d_ in col], int)
+        c.task = (z, self._task_vf, self._task_af * self.task_ff, feet)
+
     def _collapse_check(self, dt):
         """넘어짐·자세 붕괴 감지: 균형(ZMP)이 지지면 밖으로 크게(2.5배) 나가거나 자세 오차가 60° 넘는 상태가 1초 이상이면
         세트 실패로 보고 힘을 뺌 (자세 오차 기준 60°). 실제 사람은 실패하면 버티기를 멈춤 — 안 그러면 넘어진 채 최대 힘으로 버둥거려
@@ -944,6 +981,7 @@ class World:
                 tgt = self._target() + self.bal_dq
                 self.ctrl.set_target(tgt)
                 self._ref_derivs()
+                self._task_ref(tgt, dtc)
                 self.target_qpos = self.ctrl.q_target.copy()
                 self.ctrl.amax = self.phys.amax() * self.effort * (0.25 if self.gave_up else 1.0)
                 # 보조 밴드: 몸통에 위로 당기는 힘
