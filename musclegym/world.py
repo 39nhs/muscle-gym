@@ -134,7 +134,10 @@ class World:
         self.tempo = 1.0
         # 동작 키 → 기법 손잡이 값 (technique.py: 스탠스·발 각도·정강이·템포·안장). 프론트 스쿼트는 기본값 그대로라도 기법 경로(발 고정 +
         # 사이 키프레임)를 씀 — 원래 두 장 키프레임 보간으로는 발이 끌려 2회 뒤 균형을 잃음
-        self.technique = {"front_squat": {"heel": 0.0}}
+        # 바닥 데드리프트 기본 기법 (Neon 3단계 + 판별 실험): 발끝 18°·스탠스 28 cm(무릎을 바깥으로 → 고관절 외전 여유), 견갑 하강 6 cm,
+        # 요추 10° 더 굽힘(시작 굴곡 25° = 가동범위 32 %), 정강이 3° 세움. 이게 없으면 시작 자세가 고관절 115°·무릎 111° 로 너무 깊어 20 kg 도 무너짐
+        self.technique = {"front_squat": {"heel": 0.0},
+                          "deadlift_floor": {"girdle_dep": 6.0, "stance": 28.0, "toe": 18.0, "spine": -10.0, "shin": -3.0}}
         self.period_scale = 1.0        # 기법 템포: 1회 시간 배율
         self.lam_da_default = 1e-3     # 근육 활성 매끄러움 (채터링 억제)
         self.effort_adapt = False      # 노력 적응 (실험, 기본 끔): 오차가 커진 뒤 강도를 올리면 이미 늦음 (45 kg 바닥 전환은 0.3 초 안에 무너짐)
@@ -407,6 +410,7 @@ class World:
         mujoco.mj_forward(m, d)
         self.equipment.setup_cable(self, act)
         self.equipment.cable_physics(self, 0.0)
+        self.equipment.setup_floor(self, act)               # 바닥 데드리프트: 봉이 바닥(원판)에 놓인 채 시작
         # 미리 버티기: 실제 사람은 무게를 들기 전에 이미 근육에 힘을 주고 있음(브레이싱).
         # 활성도 0 에서 시작하면 숙인 자세에 무게를 든 첫 순간(데드리프트·로우 시작) 활성화 지연 동안 몸이 무너짐
         if self.policy is None and self.ctrl.enabled:
@@ -495,7 +499,11 @@ class World:
         n = len(fq)
         # 0→n-1→0 왕복: 전체 동작에 코사인 가감속 1번 + 키프레임 사이 선형 (중간 키프레임에서 멈칫하지 않게)
         u = 1 - abs(1 - 2 * ph)       # 0..1..0
-        x = (0.5 - 0.5 * np.cos(np.pi * u)) * (n - 1)
+        if self.act.ease == "quintic":
+            # 최소 저크 (5차): 양 끝 속도·가속도 0 — 바닥에서 멈춘 봉을 드는 동작은 시작 가속도가 0 (코사인은 가장 숙인 순간이 가속도 최대)
+            x = (10 * u ** 3 - 15 * u ** 4 + 6 * u ** 5) * (n - 1)
+        else:
+            x = (0.5 - 0.5 * np.cos(np.pi * u)) * (n - 1)
         i = min(int(x), n - 2)
         s = x - i
         if n == 2:
@@ -978,7 +986,7 @@ class World:
                 b = self.body.bid["att_" + sk]
                 v = np.zeros(6)
                 mujoco.mj_objectVelocity(self.m, self.d, mujoco.mjtObj.mjOBJ_BODY, b, v, 0)
-                need = eq[sk] * (9.81 + abs(v[5]) * 3)
+                need = max(0.0, eq[sk] * (9.81 + abs(v[5]) * 3) - 0.5 * self.equipment.floor_F)   # 바닥이 받는 몫은 쥘 필요 없음
                 self.grip_cap["eq_" + sk[-1]] = cap
                 self.grip_load["eq_" + sk[-1]] = need
                 over |= need > cap
@@ -1039,6 +1047,8 @@ class World:
                     self.bike.brake(self)                  # 에르고미터 브레이크 토크 (제어기 계획에도 들어감)
                 self.equipment._cab_applied = np.zeros((2, 3))   # 위에서 외력을 0 으로 지웠으니 다시 넣음
                 self.equipment.cable_apply(self)          # 케이블 머신 장력 (손에 외력, 물리 스텝마다 갱신)
+                self.equipment._floor_applied = np.zeros((2, 3))
+                self.equipment.floor_apply(self)          # 원판-바닥 반력 (계획에 외력으로 들어감)
                 if self.policy is not None:
                     # 학습된 신경망이 운동 신경(근육 흥분도)을 직접 출력 — 피로·부상 상한(amax)은 몸이 정함
                     u = np.asarray(self.policy(self), float)
@@ -1122,6 +1132,8 @@ class World:
                 d.qvel[:6] = 0
             if self.equipment.cable is not None:
                 self.equipment.cable_physics(self, m.opt.timestep)
+            if self.equipment.floor_z is not None:
+                self.equipment.floor_apply(self)
             self._apply_spine_passive(d)
             mujoco.mj_step(m, d)
             for s in self.active_supports:   # 링 손잡이는 손의 수평 위치를 따라감 (줄 진자 근사)

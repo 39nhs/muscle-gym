@@ -151,6 +151,8 @@ def _checks():
             ("백스쿼트 50 kg 반복 (무거운 무게)", lambda r: r["reps"], (2, 4), "회", "비훈련 남성 1RM 60–85 kg → 50 kg 여러 회 가능", False)]),
         "deadlift": (_set, dict(key="deadlift", kg=40.0), [
             ("데드리프트 40 kg 반복", lambda r: r["reps"], (3, 4), "회", "", False)]),
+        "deadlift_floor": (_set, dict(key="deadlift_floor", kg=20.0, T=14.0), [
+            ("바닥 데드리프트 20 kg 반복", lambda r: r["reps"], (3, 4), "회", "원판 22.5 cm 높이에서, 1회 4.6초 (바닥에 멈췄다가)", False)]),
         "bench": (_set, dict(key="bench_press", kg=40.0), [
             ("벤치프레스 40 kg 반복", lambda r: r["reps"], (3, 4), "회", "비훈련 남성 1RM 50–60 kg", False)]),
         "curl": (_set, dict(key="db_curl", kg=6.0), [

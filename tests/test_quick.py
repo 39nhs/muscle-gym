@@ -108,6 +108,34 @@ class QuickTests(unittest.TestCase):
         self.assertLess(float(np.abs(w.ctrl.qvel_ref).max()), 1e-6)
         w.start("squat")
 
+    # 바닥 데드리프트: 봉은 손가락 고리(손뼈 원점보다 아래), 시작 때 바닥이 봉 무게를 받음, 시작 가속도 ≈ 0 (3단계)
+    def test_floor_deadlift_setup(self):
+        import mujoco
+        w = self.w
+        m, g = w.m, w.gm
+        kg0 = w.equipment.load_kg
+        w.equipment.load_kg = 40.0
+        w.start("deadlift_floor")
+        sd = w.scratch
+        sd.qpos[:] = w.frames_q[-1]                      # 선 자세 (팔 늘어뜨림)
+        mujoco.mj_kinematics(m, sd)
+        dz = sd.xpos[g.body("thirdmc_r")][2] - sd.xpos[g.body("att_eq_hand_r")][2]
+        self.assertGreater(dz, 0.025)
+        self.assertLess(dz, 0.05)
+        self.assertAlmostEqual(w.equipment.floor_F, 40.0 * 9.81, delta=5.0)
+        acc = {}
+        for ease in ("quintic", "cos"):
+            w.act.ease = ease
+            w.t_act = 0.0
+            w._ref_derivs()
+            acc[ease] = float(np.abs(w.ctrl.qacc_ref).max())
+        w.act.ease = "quintic"
+        self.assertLess(acc["quintic"], 0.2 * acc["cos"])
+        w.equipment.load_kg = kg0
+        w.start("squat")
+        self.assertEqual(float(np.abs(m.body_pos[g.body("att_eq_hand_r")]).sum()), 0.0)   # 당기기 아닌 동작 = 손바닥
+        self.assertIsNone(w.equipment.floor_z)
+
     # 자전거: 다리 역기구학 푸리에 미분이 유한 차분과 맞고, 페달 구속 편향 가속도 ≈ 원심 rω² 크기 (B-01, B-02)
     def test_bike_ik_and_bias(self):
         w = self.w

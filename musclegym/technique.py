@@ -217,10 +217,15 @@ def _bottom_index(w):
     return int(np.argmax([np.mean(q[kn]) for q in w.frames_q]))
 
 
+def _bar(w, sd, s):
+    """손에 쥔 봉 중심 (att_eq_hand: 당기기 = 손가락 고리, equipment.place_grip)."""
+    return sd.xpos[w.gm.body("att_eq_hand" + s)]
+
+
 def _depth(w, act, sd):
     g = w.gm
     if act.key.startswith("deadlift"):     # 바 높이 (손 − 뒤꿈치)
-        return float(np.mean([sd.xipos[g.body("thirdmc" + s)][2] - sd.xpos[g.body("calcn" + s)][2] for s in SIDES]))
+        return float(np.mean([_bar(w, sd, s)[2] - sd.xpos[g.body("calcn" + s)][2] for s in SIDES]))
     # 스쿼트 깊이 = 허벅지 기울기 (고관절 중심 − 무릎 높이) — 스탠스가 넓어져도 같은 기준
     return float(np.mean([sd.xpos[g.body("femur" + s)][2] - sd.xpos[g.body("tibia" + s)][2] for s in SIDES]))
 
@@ -232,7 +237,7 @@ def _com_off(w, act, sd):
 
 def _arm_off(w, sd):
     g = w.gm
-    return float(np.mean([sd.xipos[g.body("thirdmc" + s)][1] - sd.xpos[g.body("humerus" + s)][1] for s in SIDES]))
+    return float(np.mean([_bar(w, sd, s)[1] - sd.xpos[g.body("humerus" + s)][1] for s in SIDES]))
 
 
 def bar_shin_clearance(w, sd):
@@ -240,7 +245,7 @@ def bar_shin_clearance(w, sd):
     g = w.gm
     out = []
     for s in SIDES:
-        bar = sd.xipos[g.body("thirdmc" + s)]
+        bar = _bar(w, sd, s)
         a = sd.xpos[g.body("talus" + s)]
         k = sd.xpos[g.body("tibia" + s)]
         if not (min(a[2], k[2]) <= bar[2] <= max(a[2], k[2])):

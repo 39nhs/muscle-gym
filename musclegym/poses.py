@@ -118,7 +118,7 @@ BSQ_TOP = P(shoulder_elv=70, elv_angle=15, elbow=125, shoulder_rot=50, fist=True
 BSQ_BOT = P(shoulder_elv=70, elv_angle=15, elbow=125, shoulder_rot=50, fist=True, hip=75, knee=98, ankle=33, spine=-8)   # 하이바 패럴렐: 상체 ~35°
 DL_TOP = P(shoulder_elv=8, elv_angle=60, elbow=0, fist=True)
 # 바닥에서 드는 데드리프트: 바(원판 반지름 22.5 cm)가 바닥에 있는 시작 자세 — 고관절 ~110°, 무릎 ~100°, 허리 약간 굽힘 (척추 전체 −15°)
-DLF_BOT = P(shoulder_elv=50, elv_angle=75, elbow=0, fist=True, hip=108, knee=100, ankle=22, spine=-15)   # 팔 면각 75°: 손이 무릎 바깥 (90° 면 팔뚝이 허벅지·정강이를 8 cm 파고듦)
+DLF_BOT = P(shoulder_elv=50, elv_angle=70, elbow=0, fist=True, hip=108, knee=100, ankle=22, spine=-15)   # 팔 면각 70°: 손이 무릎 바깥 (90° 면 팔뚝이 허벅지·정강이를 8 cm 파고듦; 75° 는 발끝을 벌린 스탠스에서 팔뚝-허벅지 3.7 cm 겹침)
 DL_BOT = P(shoulder_elv=33, elv_angle=90, elbow=0, fist=True, hip=75, knee=60, ankle=15, spine=-5)   # 허리 중립, 팔은 수직(바가 어깨 아래·발 중앙 위)
 # 오버헤드 프레스 경로: 바 높이마다 (어깨 거상·팔꿈치) 정적 토크/근력 비율 최댓값이 가장 작은 자세를 격자 탐색으로 고름
 # (사람도 가장 편한 경로를 택함). 결과는 실제 프레스와 같음 — 바는 머리 높이까지 어깨 앞 ~20 cm(전완이 거의 수직)로
@@ -177,6 +177,7 @@ class Activity:
     equip: str = ""               # 기구 위치: back(바벨 등 위) / hands(양손 바벨·케틀벨) / db(양손 덤벨) / cable(케이블 머신)
     cable: tuple = ()             # 케이블: 시작 자세의 두 손 중앙 → 도르래 위치 (월드 m, -y = 몸 앞쪽)
     mvt: float = 0.3              # 최소 속도 역치 m/s (이 속도 아래면 1RM 근처, 속도 기반 훈련)
+    ease: str = "cos"             # 반복 궤적 가감속: cos (코사인) | quintic (최소 저크, 시작·끝 가속도 0)
 
 
 ACTIVITIES = [
@@ -230,9 +231,9 @@ ACTIVITIES = [
              stars=2, equip="front", mvt=0.30),
     Activity("deadlift", "바벨 데드리프트", "exercise", ("foot_r", "foot_l"), "floor", [DL_BOT, DL_TOP], 3.4,
              soft=("elv_angle", "shoulder_rot", "wrist", "wrist_dev", "pro_sup"), desc="둔근·햄스트링·척추기립근·악력 (손에 쥔 무게 → 악력 한계)", stars=2, equip="hands", mvt=0.15),
-    Activity("deadlift_floor", "바벨 데드리프트 (바닥에서)", "exercise", ("foot_r", "foot_l"), "floor", [DLF_BOT, DL_TOP], 3.6,
+    Activity("deadlift_floor", "바벨 데드리프트 (바닥에서)", "exercise", ("foot_r", "foot_l"), "floor", [DLF_BOT, DL_TOP], 4.6,
              soft=("elv_angle", "shoulder_rot", "wrist", "wrist_dev", "pro_sup"), desc="바닥(원판 22.5 cm)에서 시작하는 정식 데드리프트: 둔근·햄스트링·척추기립근·대퇴사두",
-             stars=2, equip="hands", mvt=0.15),
+             stars=2, equip="hands", mvt=0.15, ease="quintic"),
     Activity("ohp", "바벨 오버헤드 프레스", "exercise", ("foot_r", "foot_l"), "floor", [OHP_BOT, *OHP_MID, OHP_TOP], 3.0,
              soft=("elv_angle", "shoulder_rot", "wrist", "wrist_dev", "pro_sup"), desc="삼각근·삼두·코어", stars=2, equip="hands", mvt=0.19),
     Activity("bb_row", "바벨 로우", "exercise", ("foot_r", "foot_l"), "floor", [ROW_BOT, ROW_TOP], 2.8,

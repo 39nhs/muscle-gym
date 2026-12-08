@@ -16,10 +16,17 @@ from __future__ import annotations
 
 import numpy as np
 
+HOOK_GRIP = ("deadlift", "deadlift_floor", "bb_row", "db_curl", "farmer_hold")   # 봉·손잡이를 손가락 고리에 거는 당기기 동작
 PLATES = [25.0, 20.0, 15.0, 10.0, 5.0, 2.5, 1.25]          # 한쪽 원판 (kg)
 PLATE_R = {25.0: 0.225, 20.0: 0.225, 15.0: 0.2, 10.0: 0.165, 5.0: 0.115, 2.5: 0.095, 1.25: 0.08}
 PLATE_COL = {25.0: (0.8, 0.1, 0.1), 20.0: (0.1, 0.3, 0.8), 15.0: (0.9, 0.8, 0.1), 10.0: (0.1, 0.6, 0.2), 5.0: (0.9, 0.9, 0.9),
              2.5: (0.2, 0.2, 0.2), 1.25: (0.6, 0.6, 0.6)}
+
+
+def mujoco_obj_vel(m, d, b, out):
+    """몸 b 의 월드 좌표 속도 [각속도 3, 선속도 3] (질량 중심)."""
+    import mujoco
+    mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, b, out, 0)
 
 
 def plates_for(load_kg, bar_kg=20.0):
@@ -44,6 +51,8 @@ class Equipment:
         self.cable = None           # 케이블 상태 (도르래 위치, 줄 길이, 스택 높이·속도)
         self.cable_T = 0.0          # 현재 케이블 장력 N
         self.dropped = False
+        self.floor_z = None         # 바닥 데드리프트: 원판이 닿는 봉 높이 (None = 바닥 지지 없음)
+        self.floor_F = 0.0          # 현재 바닥 반력 N
 
     def apply(self, w, act):
         """동작에 맞게 기구 질량을 몸에 배치."""
@@ -61,8 +70,36 @@ class Equipment:
             eq["eq_hand_r"] = eq["eq_hand_l"] = tot / 2
         elif kind == "db":
             eq["eq_hand_r"] = eq["eq_hand_l"] = self.db_kg
+        self.place_grip(w, act.key in HOOK_GRIP)
         self.cable = None
         self.cable_T = 0.0
+
+    def place_grip(self, w, hook: bool):
+        """손에 쥔 기구의 위치 (att_eq_hand 의 셋째 손허리뼈 로컬 좌표).
+        당기기(데드리프트·로우·컬·파머) = 주먹 안 손가락 고리: 셋째 손가락 MCP·PIP·DIP 관절 중심의 평균 (주먹 자세에서
+        봉이 손바닥·첫마디·중간마디로 둘러싸인 자리, 지름 ~2.5 cm 고리 ↔ 바벨 봉 2.8 cm). 서 있을 때 손뼈 원점보다 ~3.5 cm 아래.
+        밀기(프레스·벤치·고블릿) = 손바닥 (손뼈 원점, 봉이 손목 위 손바닥 아래쪽에 얹힘)."""
+        import mujoco
+        from .poses import FIST
+        m, g = w.m, w.gm
+        sd = w.scratch
+        if hook:
+            sd.qpos[:] = m.qpos0
+            for j, v in FIST.items():
+                for s in ("_r", "_l"):
+                    jid = w.jid.get(j + s)
+                    if jid is not None:
+                        sd.qpos[m.jnt_qposadr[jid]] = np.radians(v)
+            mujoco.mj_kinematics(m, sd)
+        for s in ("_r", "_l"):
+            b = g.body("att_eq_hand" + s)
+            if not hook:
+                m.body_pos[b] = 0.0
+                continue
+            mc = g.body("thirdmc" + s)
+            R = sd.xmat[mc].reshape(3, 3)
+            c = np.mean([sd.xpos[g.body(n + s)] for n in ("3proxph", "midph3", "distph3")], axis=0)
+            m.body_pos[b] = R.T @ (c - sd.xpos[mc])
 
     # ------------------------------------------------------------------ 케이블 머신
     def _hands(self, w):
@@ -164,6 +201,55 @@ class Equipment:
             f = 0.5 * self.cable_T * vec / max(np.linalg.norm(vec), 1e-6)
             d.xfrc_applied[b, :3] += f
             self._cab_applied[i] = f
+
+    # ------------------------------------------------------------------ 바닥 데드리프트: 원판-바닥 접촉
+    FLOOR_K = 2.0e5             # 원판-바닥 접촉 강성 N/m (봉 20 kg 이 ~1 mm 눌림)
+
+    def setup_floor(self, w, act):
+        """바닥에서 시작하는 데드리프트: 시작 순간 봉은 바닥(원판)에 놓여 있음 → 그 높이를 바닥으로 두고 봉 무게만큼 미리 눌린 상태.
+        들어 올리면서 1 mm 안에 하중이 손으로 넘어감 ('슬랙 제거'), 내려놓으면 바닥이 다시 받음. 당기지 않음 (단방향)."""
+        self._floor_applied = np.zeros((2, 3))
+        self.floor_F = 0.0
+        self.floor_z = None
+        if act.key != "deadlift_floor" or self.held(w) <= 0:
+            return
+        z0 = float(np.mean(self._bar_z(w)[0]))
+        self.floor_z = z0 + self.held(w) * 9.81 * w.gravity_scale / self.FLOOR_K
+        self.floor_apply(w)
+
+    def _bar_z(self, w):
+        d, g = w.d, w.gm
+        bs = (g.body("att_eq_hand_r"), g.body("att_eq_hand_l"))
+        v = np.zeros(6)
+        vz = []
+        for b in bs:
+            mujoco_obj_vel(w.m, d, b, v)
+            vz.append(v[5])
+        return np.array([d.xipos[b][2] for b in bs]), np.array(vz), bs
+
+    def floor_apply(self, w):
+        """바닥 반력 (스프링·임계 감쇠, ≥ 0) 을 두 손의 봉 질량점에 반씩. 직전 힘을 빼고 새로 넣음 (다른 외력 보존).
+        물리 스텝마다 + 제어 주기마다 외력을 지운 뒤 (제어기는 이 외력을 계획에 넣음)."""
+        d = w.d
+        if not hasattr(self, "_floor_applied"):
+            self._floor_applied = np.zeros((2, 3))
+        z, vz, bs = self._bar_z(w)
+        for i, b in enumerate(bs):
+            d.xfrc_applied[b, 2] -= self._floor_applied[i, 2]
+        self._floor_applied[:] = 0.0
+        self.floor_F = 0.0
+        if getattr(self, "floor_z", None) is None or self.dropped:
+            return
+        m = max(self.held(w), 1.0)
+        c = 2.0 * np.sqrt(self.FLOOR_K * m)
+        pen = self.floor_z - float(np.mean(z))
+        if pen <= 0:
+            return
+        F = max(0.0, self.FLOOR_K * pen - c * float(np.mean(vz)))
+        self.floor_F = F
+        for i, b in enumerate(bs):
+            d.xfrc_applied[b, 2] += 0.5 * F
+            self._floor_applied[i, 2] = 0.5 * F
 
     def held(self, w):
         eq = w.body.equip
