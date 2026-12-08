@@ -286,6 +286,7 @@ class TrainingSession:
             eqp.kb_kg = p["load"]
         else:
             eqp.load_kg = max(p["load"], eqp.bar_kg)
+            p["load"] = eqp.load_kg                  # 빈 봉보다 가벼운 워밍업은 실제로 봉 무게 (기록·e1RM 이 실제 무게를 쓰게)
         w.start(self.key)
         self.state = "set"
         self.t = 0.0

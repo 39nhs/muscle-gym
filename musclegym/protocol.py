@@ -40,8 +40,7 @@ def run_protocol(args):
     dt = 5 * w.m.opt.timestep
     t_set = 0.0
     while not sess.done and t_set < sets * (reps * w.act.period * 3 + 8):
-        w._run_steps(5)
-        sess.tick(w, dt)
+        w._run_steps(5)                # 세션 틱은 _run_steps 안에서 (w.session) — 여기서 또 부르면 세트 시계가 2배로 감
         t_set += dt
         if getattr(w.ctrl, "FL", None) is not None:
             stim += an.group_mean(w.d.act[w.ctrl.actadr] * w.ctrl.FL * w.ctrl.FV, F0) * dt

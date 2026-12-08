@@ -132,7 +132,7 @@
 | 고관절 | 스쿼트 3.4 BW | 걷기 2.6, 조깅 4.2 BW | Bergmann 2016 *PLoS ONE* 11:e0155612 |
 | 어깨 | 팔굽혀펴기 ~4.8 BW (모델) | 2 kg 들기 ~1 BW, 팔 들기 최대 2.4 BW | Westerhoff 2009; Bergmann 2011 |
 | 팔굽혀펴기 손 | — | 0.64 BW | Ebben 등 (ISBS) |
-| 요추 | — | 디스크압 서기 0.5 MPa, NIOSH 3.4 kN | Wilke 1999 *Spine* 24:755; Waters 1993 |
+| 요추 | L5/S1 3축 순 토크 ÷ 5 cm + 외부 축력; 데드리프트 40 kg p95 4.2 kN, 백스쿼트 30 kg 3.5 kN | 디스크압 서기 0.5 MPa, NIOSH 3.4 kN | Wilke 1999 *Spine* 24:755; Waters 1993 |
 | 연골 손상 | (하중/3 BW)^6, 거의 영구 | 피로 손상은 Miner 법칙, 지수 확정값 없음; 성인 연골 콜라겐 거의 재생 안 됨 | Miller & Krupenevich 2020 *PeerJ*; Heinemeier 2016 *Sci Transl Med* |
 | 연골 단기 압축 | 회복 τ 1.5 h | 달리기 후 다음 날 아침 회복 | 2021 메타분석 (PMID 34478109) |
 | 인대 | 끝범위 하중 → 느슨함 일부만 회복, 2도 염좌 ~6주 | 5 % 넘게 늘어나면 원래 길이 회복 안 됨 | Provenzano 2002; Thornton 2002 |

@@ -418,9 +418,12 @@ def apply_frames(w, act, tech: dict):
         qm[3:7] /= np.linalg.norm(qm[3:7])
         mids.append(w.ctrl.consistent(qm))
     w.frames_q = [f0, *replant(mids), f1]
+    kb = 0 if b == 0 else -1                                # 바닥 프레임 자리
+    qb = w.frames_q[kb]
     for _ in range(2):
         w._stand_solve(act)
         w.frames_q = replant(w.frames_q)
+        w.frames_q[kb] = qb                                 # 바닥 프레임은 _shin_solve 해(깊이·정강이·팔 수직) 그대로 (균형 보정이 덮어쓰지 않게)
     b = _bottom_index(w)
     fit = _frame_res(w, act, w.frames_q[b], depth0, arms)
     pe = np.max([_plant_err(w, ref, q, W, psi) for q in w.frames_q], axis=0)

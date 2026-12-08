@@ -1,0 +1,113 @@
+"""빠른 회귀 단위 시험 (~30 s): 예전에 있었던 버그가 다시 생기지 않게.
+
+  python -m unittest discover -s tests -v
+
+저장 파일은 임시 폴더에만 씀 (사용자 저장 ~/.muscle_gym_save.json 은 건드리지 않음).
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+import warnings
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_HOME = tempfile.mkdtemp(prefix="mg_test_")              # 홈을 임시 폴더로 → 사용자 저장을 읽거나 덮어쓰지 않음
+os.environ["USERPROFILE"] = os.environ["HOME"] = _HOME
+warnings.filterwarnings("ignore")
+
+
+class QuickTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from musclegym.world import World
+        cls.w = World()
+        cls.w.phys.no_injury = True
+
+    # 몸 질량에 자전거 크랭크·페달이 섞이지 않음 (B-05)
+    def test_human_excludes_bike(self):
+        w = self.w
+        m = w.m
+        rid = m.body_rootid[w.gm.root_body]
+        self.assertTrue(all(m.body_rootid[b] == rid for b in w.body.human))
+        names = {m.body(b).name for b in w.body.human}
+        self.assertFalse({"bike_crank", "bike_pedal_r", "bike_pedal_l"} & names)
+
+    # 요추 관절 목록에 L5/S1 주 자유도, 순 토크는 L5/S1 3축만 (B-03)
+    def test_lumbar_dofs(self):
+        from musclegym.joints import JOINTS
+        self.assertIn("flex_extension", JOINTS["lumbar"][0])
+        J = self.w.h.joints
+        if not J.ready:
+            J.setup(self.w.m, self.w.d, self.w.ctrl.mus, self.w.anat)
+        m = self.w.m
+        fe = int(m.jnt_dofadr[m.joint("flex_extension").id])
+        self.assertIn(fe, J.dofs["lumbar"])
+        self.assertEqual(len(J.tdofs["lumbar"]), 3)
+        self.assertIn(fe, J.tdofs["lumbar"])
+
+    # 저장·불러오기 뒤 첫 갱신에서 피로가 지워지지 않음 (B-09)
+    def test_fatigue_survives_save_load(self):
+        from musclegym.world import World
+        ph = self.w.phys
+        ph.fatigue[:] = 0.4
+        ph.fat_fast, ph.fat_slow = 0.28 * np.ones_like(ph.fatigue), 0.12 * np.ones_like(ph.fatigue)
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "save.json")
+            ph.save(path)
+            w2 = World()
+            self.assertTrue(w2.phys.load(path))
+        w2.phys.pass_time(10 / 3600)                     # 10 초 휴식
+        f = float(w2.phys.fatigue.mean())
+        self.assertGreater(f, 0.3)                       # 0.28·e^(−10/40) + 0.12·e^(−10/240) ≈ 0.33
+        self.assertLess(f, 0.4)
+        ph.fatigue[:] = 0
+        ph.fat_fast[:] = 0
+        ph.fat_slow[:] = 0
+
+    # 세트 시계가 실제 시간과 같이 감 (B-08: 세션 틱은 _run_steps 안에서 한 번만)
+    def test_session_clock(self):
+        from musclegym.equipment import TrainingSession
+        w = self.w
+        sess = TrainingSession("squat", 0.0, sets=1, reps=3, rest_s=10, warmup=False)
+        w.session = sess
+        sess.start(w)
+        t0 = w.t_act
+        for _ in range(40):
+            w._run_steps(5)
+        w.session = None
+        self.assertAlmostEqual(sess.t, w.t_act - t0, delta=0.02)
+
+    # 빈 봉보다 가벼운 워밍업 → 계획 무게를 실제 봉 무게로 (B-12)
+    def test_warmup_load_sync(self):
+        from musclegym.equipment import TrainingSession
+        w = self.w
+        sess = TrainingSession("back_squat", 40.0, sets=1, reps=3, rest_s=10, warmup=True)
+        sess.start(w)
+        self.assertEqual(sess.plan[0]["load"], w.equipment.load_kg)
+        self.assertGreaterEqual(sess.plan[0]["load"], w.equipment.bar_kg)
+
+    # 키프레임 보간: 키프레임을 지나고, 2장이면 선형 그대로, t=0 의 기준 속도 0 (B-07)
+    def test_keyframe_interp(self):
+        w = self.w
+        w.start("squat")
+        f0, f1 = [q.copy() for q in w.frames_q]
+        mid = 0.5 * (f0 + f1)
+        mid[3:7] /= np.linalg.norm(mid[3:7])
+        w.frames_q = [f0, mid, f1]
+        T = w.act.period * w.period_scale / w.tempo
+        w.t_act = 0.0
+        np.testing.assert_allclose(w._target(), f0, atol=1e-9)
+        w.t_act = 0.5 * T
+        np.testing.assert_allclose(w._target(), f1, atol=1e-9)
+        w.t_act = 0.0
+        w._ref_derivs()
+        self.assertLess(float(np.abs(w.ctrl.qvel_ref).max()), 1e-6)
+        w.start("squat")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -208,7 +208,8 @@ class Body:
     def __init__(self, gm, mus_idx: np.ndarray, anatomy):
         m = gm.m
         self.gm, self.m, self.mus, self.anat = gm, m, mus_idx, anatomy
-        self.human = np.array([b for b in range(1, m.nbody) if m.body_mocapid[b] < 0])
+        rid = m.body_rootid[gm.root_body]                    # 사람 몸 = 골반 루트 아래만 (자전거 크랭크·페달은 따로 월드에 붙어 있음)
+        self.human = np.array([b for b in range(1, m.nbody) if m.body_mocapid[b] < 0 and m.body_rootid[b] == rid])
         self.mass0 = m.body_mass.copy()
         self.inertia0 = m.body_inertia.copy()
         self.inertia_orig = m.body_inertia.copy()

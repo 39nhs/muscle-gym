@@ -29,7 +29,7 @@ import mujoco
 import numpy as np
 
 JOINTS = {  # 이름: (자유도 이름들, 자식 몸통 = 접촉력 측정, 표시명)
-    "lumbar": (["L4_L5_FE", "L4_L5_LB", "L4_L5_AR", "L3_L4_FE", "L3_L4_LB", "L2_L3_FE", "L2_L3_LB", "L1_L2_FE", "L1_L2_LB",
+    "lumbar": (["flex_extension", "L4_L5_FE", "L4_L5_LB", "L4_L5_AR", "L3_L4_FE", "L3_L4_LB", "L2_L3_FE", "L2_L3_LB", "L1_L2_FE", "L1_L2_LB",
                 "lat_bending", "axial_rotation"], "lumbar5", "허리 (요추 L5/S1)"),
     "shoulder_r": (["elv_angle_r", "shoulder_elv_r", "shoulder1_r2_r", "shoulder_rot_r"], "humerus_r", "오른 어깨"),
     "shoulder_l": (["elv_angle_l", "shoulder_elv_l", "shoulder1_r2_l", "shoulder_rot_l"], "humerus_l", "왼 어깨"),
@@ -94,6 +94,11 @@ class JointHealth:
             self.jids[k] = js
             self.dofs[k] = [int(m.jnt_dofadr[j]) for j in js]
         self.child = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, JOINTS[k][1]) for k in JKEYS]
+        # 순 관절 토크를 잴 자유도: 요추는 L5/S1 자체(굴곡-신전·측굴·회전 3축)만. 위 분절(L4/L5…L1/L2)은 결합 종속이라
+        # 같이 노름하면 다른 높이의 근육 토크가 겹쳐 세어짐 (데드리프트 40 kg: 분절 합 283 Nm vs L5/S1 171 Nm)
+        self.tdofs = dict(self.dofs)
+        l5 = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n) for n in ("flex_extension", "lat_bending", "axial_rotation")]
+        self.tdofs["lumbar"] = [int(m.jnt_dofadr[j]) for j in l5 if j >= 0]
         par = m.body_parentid
         def subtree(b):
             out = {b}
@@ -170,7 +175,7 @@ class JointHealth:
                 self._lumbar_axial_ext = abs(fa)
         # 근육 성분 = 순 관절 토크 ÷ 유효 모멘트암 (최소 동시수축) + 동시수축 일부.
         # 제어기가 길항근을 실제보다 많이 같이 쓰므로, 건너는 근육 힘 전부를 더하면 문헌보다 몇 배 커짐.
-        tau = np.array([np.linalg.norm(d.qfrc_actuator[self.dofs[k]]) if self.dofs[k] else 0.0 for k in JKEYS])
+        tau = np.array([np.linalg.norm(d.qfrc_actuator[self.tdofs[k]]) if self.tdofs[k] else 0.0 for k in JKEYS])
         net = tau / self.r_eff
         co = np.maximum(0.0, self.cross.astype(float) @ F - net)
         raw = (ext + net + 0.1 * co) / BW

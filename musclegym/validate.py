@@ -54,16 +54,22 @@ def _bike(power, cadence=60.0, save=None):
     b = w.bike_dev
     b.power_W, b.cadence_rpm, b.brake_mode = power, cadence, "power"
     w.start("bike")
-    t0 = None
-    while w.t_act < 14.0:
+    t0, rev9 = None, None
+    while w.t_act < 30.0:
         w._run_steps(25)
         if w.t_act >= 5.0 and t0 is None:
             t0 = (w.t_act, w.bike.E_mech, w.bike.E_met, w.bike.crank_angle(w))
+        if t0 is not None and w.t_act >= 14.0:
+            rev = np.floor((w.bike.crank_angle(w) - t0[3]) / (2 * np.pi))
+            if rev9 is None:
+                rev9 = rev
+            elif rev > rev9:
+                break                              # 정수 회전에서 끝냄 (반 바퀴 위상 치우침 없게, technique 과 같은 방식)
     dT = w.t_act - t0[0]
     P = (w.bike.E_mech - t0[1]) / dT
     M = (w.bike.E_met - t0[2]) / dT
     cad = (w.bike.crank_angle(w) - t0[3]) / (2 * np.pi) / dT * 60
-    return dict(P_W=float(P), met_W=float(M), cadence=float(cad), eff=float(P / max(M, 1e-6)))
+    return dict(P_W=float(P), met_W=float(M), cadence=float(cad), eff=float(P / max(M, 1e-6)), result=w.result or "")
 
 
 def _endurance(save=None):
@@ -185,7 +191,8 @@ def run(names=None, workers=5, save=None, log=print):
             n_fail += 1
             continue
         if res[n].get("result", "").startswith(("실패", "블랙아웃")) or res[n].get("result") in ("부상", "악력 실패"):
-            pass
+            rows.append((f"{n} 동작 완료", "중단", "끝까지 수행", "", r["result"], "실패"))   # 목표 반복을 채웠어도 무너짐·블랙아웃은 실패
+            n_fail += 1
         for label, get, (lo, hi), unit, src, known in checks[n][2]:
             v = float(get(r))
             ok = lo <= v <= hi

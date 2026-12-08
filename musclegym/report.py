@@ -65,7 +65,8 @@ def build(profile=None, out=None):
             for vv in r["verify"]:
                 tag = " (기준)" if vv["is_base"] else ""
                 m = f"{vv['mean']:.{2 if bike else 0}f} ± {vv['sd']:.{2 if bike else 0}f} {unit}" if vv["mean"] is not None else "실패"
-                L.append(f"| {', '.join(f'{k}={vv['params'][k]:.3g}' for k in vv['params'])}{tag} | {m} | {vv['fails']}/3 |")
+                ps = ", ".join(f"{k}={v:.3g}" for k, v in vv["params"].items())     # (중첩 따옴표 f-string 은 3.12+ 전용)
+                L.append(f"| {ps}{tag} | {m} | {vv['fails']}/3 |")
         if r.get("pareto"):
             objs = [k for k in r["pareto"][0] if k != "params"]
             L += ["", f"파레토 선택지 (상위 5, {' · '.join(objs)}):", "", "| 기법 | " + " | ".join(objs) + " |", "|---|" + "---|" * len(objs)]

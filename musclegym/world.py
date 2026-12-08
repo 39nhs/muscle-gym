@@ -409,11 +409,28 @@ class World:
         # 활성도 0 에서 시작하면 숙인 자세에 무게를 든 첫 순간(데드리프트·로우 시작) 활성화 지연 동안 몸이 무너짐
         if self.policy is None and self.ctrl.enabled:
             self.ctrl.amax = self.phys.amax() * self.effort
+            self._apply_spine_passive(d)                  # 첫 계획부터 수동 요추 모멘트 포함
+            cab = self.equipment.cable is not None
             for _ in range(3):
+                if cab:
+                    self.ctrl.added_mass = self.equipment.plan_view(self)   # 케이블: 정적 장력 + 스택 관성도 계획에
                 self.ctrl.compute(d)
+                if cab:
+                    self.ctrl.added_mass = []
+                    self.equipment.cable_apply(self)
             d.act[self.ctrl.actadr] = np.minimum(self.ctrl.a, self.ctrl.amax)
             mujoco.mj_forward(m, d)
         self.log(f"시작: {act.name}")
+
+    def _apply_spine_passive(self, d):
+        """굴곡-이완 수동 신전 모멘트 (qfrc_applied). 물리 스텝마다 + 사전 버티기 계획 전에 (제어기가 외력 항으로 앎)."""
+        if self._sp_dof < 0:
+            return
+        if not self.spine_passive:
+            d.qfrc_applied[self._sp_dof] = 0.0
+            return
+        ex = self.sp_th0 - d.qpos[self._sp_adr]                    # 문턱(−20°)을 넘은 굴곡 rad
+        d.qfrc_applied[self._sp_dof] = self.sp_A * (np.exp(self.sp_B * ex) - 1.0) if ex > 0 else 0.0
 
     # ------------------------------------------------------------------
     def _build_props(self):
@@ -479,7 +496,17 @@ class World:
         x = (0.5 - 0.5 * np.cos(np.pi * u)) * (n - 1)
         i = min(int(x), n - 2)
         s = x - i
-        return (1 - s) * fq[i] + s * fq[i + 1]
+        if n == 2:
+            return (1 - s) * fq[0] + s * fq[1]
+        # 키프레임 3장 이상: Catmull-Rom 3차 (구간 선형이면 중간 키프레임에서 속도가 꺾여 가속도 피드포워드에 충격)
+        p0, p1, p2 = fq[max(i - 1, 0)], fq[i], fq[i + 1]
+        p3 = fq[min(i + 2, n - 1)]
+        m1 = 0.5 * (p2 - p0) if i > 0 else (p2 - p1)
+        m2 = 0.5 * (p3 - p1) if i + 2 < n else (p2 - p1)
+        s2, s3 = s * s, s * s * s
+        q = (2 * s3 - 3 * s2 + 1) * p1 + (s3 - 2 * s2 + s) * m1 + (-2 * s3 + 3 * s2) * p2 + (s3 - s2) * m2
+        q[3:7] /= np.linalg.norm(q[3:7])
+        return q
 
     def _ref_derivs(self):
         """기준 궤적의 관절 속도·가속도 (중심 차분) → 제어기 피드포워드."""
@@ -500,7 +527,7 @@ class World:
         q0 = self._target()
         self.t_act = t0 + h
         qp = self._target()
-        self.t_act = max(t0 - h, 0.0)
+        self.t_act = t0 - h                 # 위상은 주기 (0→끝→0 왕복이 t=0 에서 대칭) → 음수도 그대로. 0 에서 자르면 t=0 의 속도·가속도가 틀림
         qm = self._target()
         self.t_act = t0
         c.qvel_ref[:] = 0.0
@@ -1081,7 +1108,7 @@ class World:
                     self.reps = int(max(0.0, self.bike.rev))
                 if self.session is not None and not self.session.done:
                     self.session.tick(self, dtc)
-                self.session_work += float(np.abs(d.actuator_force[self.ctrl.mus] * d.actuator_velocity[self.ctrl.mus]).sum()) * dtc
+                self.session_work += self.phys.last_work_W * dtc    # 근섬유 양의 일만 (수동 되튐·신장성 제외 — 대사 모델과 같은 정의)
                 self.history.append(dict(t=d.time, err=self.pose_err, act=float(a.mean()), maxact=float(a.max()),
                                          fat=float(self.phys.fatigue.mean()), solve=self.ctrl.solve_ms,
                                          prog=self.progress, hold=self.hold_time, hr=self.h.hr, tcore=self.h.T_core,
@@ -1093,9 +1120,7 @@ class World:
                 d.qvel[:6] = 0
             if self.equipment.cable is not None:
                 self.equipment.cable_physics(self, m.opt.timestep)
-            if self.spine_passive and self._sp_dof >= 0:
-                ex = self.sp_th0 - d.qpos[self._sp_adr]                    # 문턱(−20°)을 넘은 굴곡 rad
-                d.qfrc_applied[self._sp_dof] = self.sp_A * (np.exp(self.sp_B * ex) - 1.0) if ex > 0 else 0.0
+            self._apply_spine_passive(d)
             mujoco.mj_step(m, d)
             for s in self.active_supports:   # 링 손잡이는 손의 수평 위치를 따라감 (줄 진자 근사)
                 if self.sup_kind[s] == "rope":

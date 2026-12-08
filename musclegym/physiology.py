@@ -270,7 +270,6 @@ class Physiology:
             self.anabolic += dt * np.maximum(0, a - 0.3) ** 2 * (0.8 + 0.4 * fast)
             return news
         lowg = 1 + 1.0 * (1 - self.glyco)
-        anaer = 1 + 0.6 * max(0.0, self.h.demand - 1.0)            # 산소 공급 초과 → 무산소 → 빨리 지침
         # 근육이 있는 부위(팔·다리·몸통)의 실제 산소 부족 (혈류가 부족하거나 정적 수축으로 혈관이 눌림) + 산증(젖산·H+)
         reg = self.h._regions()
         anaer = self.h.energy.fatigue_factor() * (1 + 1.5 * self.h.region_deficit[reg]) * (1 + 1.0 * self.h.blood.acid())
@@ -481,7 +480,7 @@ class Physiology:
 
     # ------------------------------------------------------------------ 저장
     def save(self, path: str = SAVE_PATH):
-        arr = {k: getattr(self, k).tolist() for k in ("size", "size_peak", "fatigue", "glyco", "damage", "soreness", "injury",
+        arr = {k: getattr(self, k).tolist() for k in ("size", "size_peak", "fatigue", "fat_fast", "fat_slow", "glyco", "damage", "soreness", "injury",
                                                       "anabolic", "stimulus", "rbe", "peak_damage", "hours_idle", "neural")}
         data = dict(version=SAVE_VERSION, names=self.anat.names, arrays=arr,
                     scalars=dict(cns=self.cns, sleep_debt=self.sleep_debt, clock_h=self.clock_h, train_kcal=self.train_kcal,
@@ -514,6 +513,8 @@ class Physiology:
         self.h.from_dict(data.get("homeostasis", {}))
         for k, v in data["arrays"].items():
             setattr(self, k, np.array(v, dtype=float))
+        if "fat_fast" not in data["arrays"]:          # 예전 저장: 2상 피로가 없으면 합계를 빠른 70 %·느린 30 % 로 나눔 (안 하면 첫 갱신에서 피로가 0 으로 지워짐)
+            self.fat_fast, self.fat_slow = 0.7 * self.fatigue, 0.3 * self.fatigue
         for k, v in data["scalars"].items():
             setattr(self, k, v)
         self.cleared = dict(data.get("cleared", {}))
