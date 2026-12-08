@@ -260,6 +260,7 @@ class Physiology:
             work_W = float(np.maximum(pw, 0.0).sum())
             ecc_W = float(np.maximum(-pw, 0.0).sum())
         self.last_work_W = work_W
+        self.last_act_W, self.last_ecc_W = act_W, ecc_W               # 진단용 (활성·유지열, 음의 일)
         self.last_met_W = act_W + WORK_COST * work_W + ECC_COST * ecc_W    # 근육 대사 파워 W
         kcal_s = self.last_met_W / 4184.0
         self.train_kcal += kcal_s * dt

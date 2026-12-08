@@ -34,6 +34,10 @@ class Bike:
         self.leg_w = 0.1
         self.lam_a = 1e-3
         self.met_w = 3e-4                  # 대사 비용 최소화 (길항근끼리 일을 주고받는 것 억제) — 무부하 1210 → 626 W (1e-4), 페달 버그 수정 뒤 3e-4 로 610 → 400 W
+        # 제어기의 음의 일 비용 (기본 0.3 = 신장열만). 반복 운동에서는 흡수한 일을 다음 주기에 양의 일(×2.5)로 다시 메워야 하므로
+        # 실제 한계 비용이 더 큼 ('그림자 가격'). 1.0: 무부하 대사 −30–60 W, 100/150 W 효율 +0.1–0.4 %p (케이던스 55·60·70·75 짝 비교 6/6).
+        # 2.0 이상은 무부하에서 사점 정지 (한 스텝 앞만 보는 제어기가 사점 통과 비용을 피함)
+        self.ecc_cost = 1.0
         self.hand_reg = 20.0               # 핸들 반력 정규화 배율: 손은 가볍게 얹음 (1 이면 팔로 몸통을 버텨 광배근·가슴·회전근개 ~180 W)
         self.ramp_tau = 1.0
         # 앞섬각 = gain × ω_set + kv × (ω_set − ω) + ki × ∫(ω_set − ω), 0.05–lead_max rad.
@@ -48,6 +52,11 @@ class Bike:
         self.brake_mode = "torque"         # "torque" = 일정 토크 (목표 케이던스에서 목표 파워) / "power" = 일정 파워 (실험실 에르고미터 모드)
         self.table = None
         self.c_rel = None
+        # 다리 역기구학 표(5° 간격)를 주기 푸리에 급수(고조파 FOURIER_K 개, 최소제곱)로 맞춰 해석적으로 미분.
+        # 구간 선형 표를 h = 1.15° 로 2차 차분하면 격자 안에서는 0, 격자점마다 실제 곡률의 ~4 배 충격 (60 rpm 에서 72 Hz)
+        # → 다리 가속도 피드포워드가 충격열이 됨 (Neon B-01). False 면 예전 방식 (비교 실험용)
+        self.smooth_ik = True
+        self.fourier_k = 8
         self.reset_metrics()
 
     def reset_metrics(self):
@@ -124,11 +133,35 @@ class Bike:
                     table[s][k - len(ths)] = x
         self.ths = ths
         self.table = table
+        # 푸리에 적합: q(θ) = a0 + Σ_k (a_k cos kθ + b_k sin kθ)
+        K = self.fourier_k
+        ks = np.arange(1, K + 1)
+        B = np.hstack([np.ones((len(ths), 1)), np.cos(np.outer(ths, ks)), np.sin(np.outer(ths, ks))])
+        self.fcoef = {s_: np.linalg.lstsq(B, table[s_], rcond=None)[0] for s_ in ("r", "l")}     # (1+2K) x 4
+        self.fit_err = max(float(np.abs(B @ self.fcoef[s_] - table[s_]).max()) for s_ in ("r", "l"))
         return self.legs(q0, self.theta0)
+
+    def _fourier(self, th, order=0):
+        """다리 관절 (측별 4개) 의 θ 에 대한 order 차 도함수."""
+        K = self.fourier_k
+        ks = np.arange(1, K + 1)
+        c, s_ = np.cos(ks * th), np.sin(ks * th)
+        if order == 0:
+            row = np.concatenate([[1.0], c, s_])
+        elif order == 1:
+            row = np.concatenate([[0.0], -ks * s_, ks * c])
+        else:
+            row = np.concatenate([[0.0], -ks ** 2 * c, -ks ** 2 * s_])
+        return {side: row @ self.fcoef[side] for side in ("r", "l")}
 
     def legs(self, q, th):
         """크랭크 각도 th 의 다리 관절을 표에서 보간해 넣은 q."""
         q = q.copy()
+        if self.smooth_ik and getattr(self, "fcoef", None) is not None:
+            v = self._fourier(th)
+            for s in ("r", "l"):
+                q[self.adr[s]] = v[s]
+            return q
         n = len(self.ths)
         u = (th % (2 * np.pi)) / (2 * np.pi) * n
         i = int(u) % n
@@ -198,14 +231,24 @@ class Bike:
         """다리 관절 기준 속도·가속도 = (표의 크랭크 각도 미분) × 목표 각속도."""
         ld, om_set = self.lead(w)
         th = self.crank_angle(w) + ld
-        h = 0.02
         q0 = w.frames_q[0]
-        qp, qc, qm = self.legs(q0, th + h), self.legs(q0, th), self.legs(q0, th - h)
-        vq = (qp - qm) / (2 * h) * om_set
-        aq = (qp - 2 * qc + qm) / (h * h) * om_set ** 2
         qa = w.m.jnt_qposadr[w.jid["bike_crank"]]
+        alpha = self.crank_ki * self.om_int           # 크랭크 목표 가속도: 부하에서 처지는 케이던스 보정 (적분)
+        if self.smooth_ik and getattr(self, "fcoef", None) is not None:
+            # 연쇄 법칙: q̇ = q'(θ)·ω,  q̈ = q''(θ)·ω² + q'(θ)·α  (ω = 목표 각속도 — 다리 속도 오차가 케이던스를 밀어 줌)
+            vq = np.zeros_like(q0)
+            aq = np.zeros_like(q0)
+            d1, d2 = self._fourier(th, 1), self._fourier(th, 2)
+            for s in ("r", "l"):
+                vq[self.adr[s]] = d1[s] * om_set
+                aq[self.adr[s]] = d2[s] * om_set ** 2 + d1[s] * alpha
+        else:
+            h = 0.02
+            qp, qc, qm = self.legs(q0, th + h), self.legs(q0, th), self.legs(q0, th - h)
+            vq = (qp - qm) / (2 * h) * om_set
+            aq = (qp - 2 * qc + qm) / (h * h) * om_set ** 2
         vq[qa] = om_set
-        aq[qa] = self.crank_ki * self.om_int          # 부하에서 처지는 케이던스 보정 (적분)
+        aq[qa] = alpha
         return vq, aq
 
     def brake_torque(self, om):

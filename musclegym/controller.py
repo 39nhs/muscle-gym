@@ -131,6 +131,11 @@ class MuscleController:
         self.root_weight = 100.0       # 루트 평형 행 가중치
         self.root_residual = np.zeros(6)
         self.qacc_clip = 400.0         # 목표 가속도 상한 (rad/s²)
+        # 지지 구속의 편향 가속도: g(q)=0 을 두 번 미분하면 J q̈ = −J̇ q̇ (+ 종속 자유도 변환의 Ṫ q̇).
+        # 빠뜨리면 움직이는 페달(원운동 rω² = 6.7 m/s² @ 60 rpm)을 계획이 직선으로 보고, 실제 구속이 발을 반지름 쪽으로
+        # 끌어당겨 그 차이를 메움 (Neon B-02). 유한 차분으로 계산: q 를 ε 만큼 속도 방향으로 진행시킨 J·T·q̇ 의 변화
+        self.jdot_bias = True
+        self._sd = None
         self.delta = np.zeros(0)
         self.track_short = 0.0
         self.gravity_comp = True
@@ -182,6 +187,50 @@ class MuscleController:
                 dfdx = c[1] + 2 * c[2] * x + 3 * c[3] * x**2 + 4 * c[4] * x**3
                 T[dp["dof1"]] = dfdx * T[dp["dof2"]]
         return T
+
+    def _support_rows(self, dd):
+        """지지 구속 행 야코비안 (compute 의 Js 와 같은 순서·꼴), 전체 자유도."""
+        m = self.m
+        Js = []
+        for sup in self.supports:
+            b, kind = sup[0], sup[1]
+            jp = np.zeros((3, m.nv)); jr = np.zeros((3, m.nv))
+            if kind == "pedal":
+                pt = dd.xpos[b] + (dd.xmat[b].reshape(3, 3) @ sup[3] if len(sup) > 3 else 0.0)
+                mujoco.mj_jac(m, dd, jp, None, pt, b)
+                jp2 = np.zeros((3, m.nv))
+                mujoco.mj_jac(m, dd, jp2, None, pt, sup[2])
+                Js.append(jp - jp2)
+                continue
+            mujoco.mj_jacBody(m, dd, jp, jr, b)
+            if kind == "ball":
+                Js.append(jp)
+            elif kind == "rope":
+                Js.append(jp[2:3])
+            else:
+                Js.append(np.vstack([jp, jr]))
+        return np.vstack(Js) if Js else np.zeros((0, m.nv))
+
+    def _bias_acc(self, d, T):
+        """q̈_ind = 0 일 때 지지 구속점의 가속도 = d/dt (J T q̇_ind)  (J̇q̇ + J Ṫ q̇), 중심 차분.
+        (d 의 xpos 등은 mj_step 직전 qpos 의 것이라 d.qpos 와 한 스텝 어긋남 → 양쪽 다 scratch 에서 새로 계산)"""
+        m = self.m
+        if self._sd is None:
+            self._sd = mujoco.MjData(m)
+        sd = self._sd
+        vi = d.qvel[self.ind]
+        v = T @ vi
+        eps = 1e-3
+        sd.mocap_pos[:] = d.mocap_pos
+        sd.mocap_quat[:] = d.mocap_quat
+        out = []
+        for e in (eps, -eps):
+            sd.qpos[:] = d.qpos
+            mujoco.mj_integratePos(m, sd.qpos, v, e)
+            mujoco.mj_kinematics(m, sd)
+            mujoco.mj_comPos(m, sd)
+            out.append(self._support_rows(sd) @ (self._T(sd) @ vi))
+        return (out[0] - out[1]) / (2 * eps)
 
     def compute(self, d: mujoco.MjData) -> np.ndarray:
         t0 = time.perf_counter()
@@ -273,6 +322,8 @@ class MuscleController:
             JW = J / w
             S = JW @ J.T + 1e-6 * np.eye(nz)
             bvec = -20.0 * (J @ d.qvel[self.ind])
+            if self.jdot_bias:
+                bvec = bvec - self._bias_acc(d, T)
             qd_pre = qd.copy()
             qd = qd - JW.T @ np.linalg.solve(S, J @ qd - bvec)
             if self.task is not None and len(self.task_dofs):

@@ -108,6 +108,27 @@ class QuickTests(unittest.TestCase):
         self.assertLess(float(np.abs(w.ctrl.qvel_ref).max()), 1e-6)
         w.start("squat")
 
+    # 자전거: 다리 역기구학 푸리에 미분이 유한 차분과 맞고, 페달 구속 편향 가속도 ≈ 원심 rω² 크기 (B-01, B-02)
+    def test_bike_ik_and_bias(self):
+        w = self.w
+        w.bike_dev.power_W, w.bike_dev.cadence_rpm = 100.0, 60.0
+        w.start("bike")
+        b = w.bike
+        self.assertLess(np.degrees(b.fit_err), 1.5)
+        th, h = 1.0, 1e-5
+        d1 = b._fourier(th, 1)["r"]
+        fd = (b._fourier(th + h)["r"] - b._fourier(th - h)["r"]) / (2 * h)
+        np.testing.assert_allclose(d1, fd, atol=1e-5)
+        while w.t_act < 2.5:
+            w._run_steps(5)
+        c = w.ctrl
+        bias = c._bias_acc(w.d, c._T(w.d))
+        om = float(w.d.qvel[w.gm.bike_dof])
+        ped = np.linalg.norm(bias[-3:])
+        self.assertGreater(ped, 0.3 * b.r * om ** 2)
+        self.assertLess(ped, 3.0 * b.r * om ** 2 + 2.0)
+        w.start("squat")
+
 
 if __name__ == "__main__":
     unittest.main()

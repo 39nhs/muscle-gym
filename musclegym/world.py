@@ -343,6 +343,7 @@ class World:
         self.ctrl.ff_dof = None
         self.ctrl.met_w = self.met_w_by_act.get(act.key, self.met_w_default)
         self.ctrl.two_stage = True
+        self.ctrl.ecc_cost = 0.3
         self.ctrl.mus_mass = self.body.muscle_mass0 * self.phys.growth
         from .physiology import heat_rate
         self.ctrl.mus_heat = self.ctrl.mus_mass * heat_rate(self.body.fast)
@@ -360,6 +361,7 @@ class World:
             self.ctrl.lam_a = self.bike.lam_a
             self.ctrl.lam_da = 1e-2              # 자전거: 효율 9.7 → 10.0 %
             self.ctrl.met_w = self.bike.met_w
+            self.ctrl.ecc_cost = self.bike.ecc_cost
             ff = np.full(m.nv, self.ctrl.ff_gain)
             ff[self.gm.bike_dof] = 1.0
             for s in ("r", "l"):
