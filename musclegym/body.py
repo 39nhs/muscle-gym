@@ -134,7 +134,7 @@ class Genome:
     seg_forearm: float = 1.0   # 아래팔 길이 배율 (원본 24 cm)
     rom_ankle_df: float = 40.0     # 발목 배측굴곡 한계 ° (체중 부하 런지 정상 35–45°)
     rom_hip_flex: float = 130.0    # 고관절 굴곡 한계 ° (무릎 굽힌 수동 굴곡 정상 ~120–140°; 원본 모델 120° 는 바닥 데드리프트가 안 됨)
-    rom_knee_flex: float = 120.0   # 무릎 굴곡 한계 ° (수동 ~135–150°, 모델 원본 120°)
+    rom_knee_flex: float = 140.0   # 무릎 굴곡 한계 ° (수동 ~135–150°, 모델 원본 120° — 자전거 위 사점에서 한계에 걸렸음)
     rom_shoulder_elv: float = 180.0  # 어깨 거상 한계 °
     age: float = 25.0          # 나이: 근감소(속근 먼저)·키 감소(척추 압박)·골밀도·가동범위·회복·VO2max
     sex: str = "male"          # "male" / "female": 체격·골반 폭(Q각)·부위별 근력·섬유형·체지방 분포

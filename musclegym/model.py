@@ -91,6 +91,22 @@ class GameModel:
         return mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_JOINT, name)
 
 
+COUPLED_SOLREF = 0.005     # 관절 결합 구속 시간 상수 s (원본 0.02)
+
+
+def fix_coupled_dofs(m):
+    """관절 결합(종속) 자유도 정리 — 무릎 결합 병진·슬개 회전, 요추 분절, 견갑대처럼 주 관절에 다항식으로 묶여 따라
+    움직이는 자유도:
+      - 감쇠 0: 원본은 종속 자유도마다 주 관절과 같은 감쇠(0.5–1.05)를 또 걸어 관절 점성이 두세 배로 이중 계산됨
+        (자전거 100 W 에서 관절 감쇠 소산 31 → 26 W).
+      - 결합 구속 시간 상수 0.02 → 0.005 s: 연성 구속이 어긋났다 되돌아오며 에너지를 버림 (무릎 결합만 ~10 W).
+    주 관절(knee_angle, flex_extension, shoulder_elv …)의 감쇠는 그대로."""
+    for e in range(m.neq):
+        if m.eq_type[e] == mujoco.mjtEq.mjEQ_JOINT:
+            m.dof_damping[m.jnt_dofadr[m.eq_obj1id[e]]] = 0.0
+            m.eq_solref[e, 0] = COUPLED_SOLREF
+
+
 def build() -> GameModel:
     import myo_sim
 
@@ -210,6 +226,7 @@ def build() -> GameModel:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         m = spec.compile()
+    fix_coupled_dofs(m)
     d = mujoco.MjData(m)
     gm = GameModel(m=m, d=d)
     for name, bname in SUPPORTS.items():
