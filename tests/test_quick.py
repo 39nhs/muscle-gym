@@ -136,6 +136,31 @@ class QuickTests(unittest.TestCase):
         self.assertEqual(float(np.abs(m.body_pos[g.body("att_eq_hand_r")]).sum()), 0.0)   # 당기기 아닌 동작 = 손바닥
         self.assertIsNone(w.equipment.floor_z)
 
+    # 탄성 힘줄 (실험): 켜면 발산 없이 돌고, 끄면 관절 힘 보정이 남지 않음 (4단계)
+    def test_elastic_tendon_toggle(self):
+        w = self.w
+        w.tendon_elastic = True
+        w.start("squat")
+        while w.t_act < 0.3:
+            w._run_steps(5)
+        te = w.tendon
+        self.assertTrue(np.all(np.isfinite(w.d.qpos)))
+        self.assertTrue(np.all(np.isfinite(te.F)))
+        self.assertGreater(float(np.abs(te.qcorr).max()), 0.0)
+        w.tendon_elastic = False
+        w._run_steps(5)
+        self.assertEqual(float(np.abs(te.qcorr).max()), 0.0)
+        w.start("squat")
+
+    # 역동역학 1RM 보정: 같은 몸·같은 1RM = 배율 1, 대퇴가 길면 같은 1RM 에도 고관절 근력이 더 필요 (4단계)
+    def test_person_torque_calibration(self):
+        from musclegym.person import torque_fiber_counts
+        same = torque_fiber_counts({"one_rm_kg": {"back_squat": 70}}, log=lambda *_: None)
+        self.assertAlmostEqual(same["glutes"], 1.0, delta=0.01)
+        long = torque_fiber_counts({"thigh_cm": 44.44, "one_rm_kg": {"back_squat": 70}}, log=lambda *_: None)
+        self.assertGreater(long["glutes"], 1.1)
+        self.assertLess(abs(long["quads"] - 1.0), 0.1)
+
     # 자전거: 다리 역기구학 푸리에 미분이 유한 차분과 맞고, 페달 구속 편향 가속도 ≈ 원심 rω² 크기 (B-01, B-02)
     def test_bike_ik_and_bias(self):
         w = self.w

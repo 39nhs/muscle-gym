@@ -175,7 +175,11 @@ class JointHealth:
                 self._lumbar_axial_ext = abs(fa)
         # 근육 성분 = 순 관절 토크 ÷ 유효 모멘트암 (최소 동시수축) + 동시수축 일부.
         # 제어기가 길항근을 실제보다 많이 같이 쓰므로, 건너는 근육 힘 전부를 더하면 문헌보다 몇 배 커짐.
-        tau = np.array([np.linalg.norm(d.qfrc_actuator[self.tdofs[k]]) if self.tdofs[k] else 0.0 for k in JKEYS])
+        qa = d.qfrc_actuator
+        te = getattr(world, "tendon", None) if getattr(world, "tendon_elastic", False) else None
+        if te is not None and te.qcorr is not None:
+            qa = qa + te.qcorr                     # 탄성 힘줄: 참 근육 힘 = MuJoCo(강체) + 보정
+        tau = np.array([np.linalg.norm(qa[self.tdofs[k]]) if self.tdofs[k] else 0.0 for k in JKEYS])
         net = tau / self.r_eff
         co = np.maximum(0.0, self.cross.astype(float) @ F - net)
         raw = (ext + net + 0.1 * co) / BW

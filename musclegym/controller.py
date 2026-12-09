@@ -21,7 +21,7 @@ import time
 import mujoco
 import numpy as np
 
-from .muscle_curves import muscle_gain_vec
+from .muscle_curves import TENDON_HOOK, muscle_gain_vec
 
 
 class MuscleController:
@@ -255,6 +255,9 @@ class MuscleController:
             self.M += jp.T @ Ma @ jp
         Mr = T.T @ self.M @ T
         ext = d.qfrc_applied.copy()
+        te = TENDON_HOOK.get(id(m))
+        if te is not None and te.ready(d) and te.qcorr is not None:
+            ext -= te.qcorr               # 탄성 힘줄 보정은 외력이 아니라 근육 힘 (아래 근육 행렬이 근섬유 상태로 앎)
         nzb = np.nonzero(np.any(d.xfrc_applied != 0, axis=1))[0]
         for b in nzb:
             f = np.zeros(m.nv)

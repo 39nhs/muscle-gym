@@ -6,7 +6,19 @@ MINVAL = 1e-15
 
 
 def muscle_gain_vec(m: mujoco.MjModel, d: mujoco.MjData, idx: np.ndarray):
-    """mju_muscleGain / mju_muscleBias 의 벡터화 버전. (gain, FL, FV, bias) 반환. 음수 = 당기는 힘."""
+    """mju_muscleGain / mju_muscleBias 의 벡터화 버전. (gain, FL, FV, bias) 반환. 음수 = 당기는 힘.
+    탄성 힘줄을 켜면 (World.tendon) 근육-힘줄 길이·속도 대신 근섬유 상태로 계산한 값 (제어기·대사가 같은 힘을 봄)."""
+    te = TENDON_HOOK.get(id(m))
+    if te is not None and te.ready(d):
+        return te.gain_vec(m, d, idx)
+    return muscle_curves(m, idx, d.actuator_length[idx], d.actuator_velocity[idx])
+
+
+TENDON_HOOK = {}      # id(MjModel) → ElasticTendon (켜져 있을 때만)
+
+
+def muscle_curves(m: mujoco.MjModel, idx: np.ndarray, length: np.ndarray, velocity: np.ndarray):
+    """근육 곡선: 근육-힘줄 길이·속도(강체 힘줄이면 MuJoCo 와 같음)를 직접 받음. (gain, FL, FV, bias)."""
     prm = m.actuator_gainprm[idx]
     lr = m.actuator_lengthrange[idx]
     rng0, rng1, force, scale = prm[:, 0], prm[:, 1], prm[:, 2].copy(), prm[:, 3]
@@ -15,8 +27,8 @@ def muscle_gain_vec(m: mujoco.MjModel, d: mujoco.MjData, idx: np.ndarray):
     if neg.any():
         force[neg] = scale[neg] / np.maximum(MINVAL, m.actuator_acc0[idx][neg])
     L0 = (lr[:, 1] - lr[:, 0]) / np.maximum(MINVAL, rng1 - rng0)
-    L = rng0 + (d.actuator_length[idx] - lr[:, 0]) / np.maximum(MINVAL, L0)
-    V = d.actuator_velocity[idx] / np.maximum(MINVAL, L0 * vmax)
+    L = rng0 + (length - lr[:, 0]) / np.maximum(MINVAL, L0)
+    V = velocity / np.maximum(MINVAL, L0 * vmax)
     # 힘-길이
     a = 0.5 * (lmin + 1)
     b = 0.5 * (1 + lmax)
@@ -41,7 +53,7 @@ def muscle_gain_vec(m: mujoco.MjModel, d: mujoco.MjData, idx: np.ndarray):
     if negb.any():
         bforce[negb] = bp[negb, 3] / np.maximum(MINVAL, m.actuator_acc0[idx][negb])
     bL0 = (lr[:, 1] - lr[:, 0]) / np.maximum(MINVAL, bp[:, 1] - bp[:, 0])
-    bLn = bp[:, 0] + (d.actuator_length[idx] - lr[:, 0]) / np.maximum(MINVAL, bL0)
+    bLn = bp[:, 0] + (length - lr[:, 0]) / np.maximum(MINVAL, bL0)
     bb_ = 0.5 * (1 + bp[:, 5])
     bb = np.maximum(MINVAL, bb_ - 1)
     FP = np.where(bLn <= 1, 0.0,

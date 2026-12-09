@@ -255,6 +255,10 @@ class Physiology:
             v_t = (stretch - self._t_stretch) / max(dt, 1e-6)
             self._t_stretch = stretch
             v_fib = d.actuator_velocity[self.mus] - (v_t if self.tendon_on else 0.0)
+            te = getattr(world, "tendon", None) if getattr(world, "tendon_elastic", False) else None
+            if te is not None and te.ready(d):
+                Ftot = te.F                                # 탄성 힘줄: 참 힘 (힘줄 = 근섬유) · 근섬유 자체 속도
+                v_fib = te.v
             self.tendon_W = float(np.maximum(-(Ftot * v_t), 0).sum())             # 힘줄이 되돌려준 탄성 일 (진단용)
             pw = np.maximum(Ftot + passive, 0.0) * -v_fib       # 능동 근섬유 힘(양수, 0 아래 없음) × 근섬유 단축 속도 → 양의 일
             work_W = float(np.maximum(pw, 0.0).sum())

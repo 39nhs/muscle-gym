@@ -157,6 +157,10 @@ class World:
         # McGill & Kippers 1994, Adams & Dolan 1996). 몸통 굴곡 자유도(flex_extension, L1–L5 를 구속으로 같이 움직임)에 매 물리 스텝.
         # 제어기는 외력 항(qfrc_applied)을 계획에 넣으므로 근육 계획도 이 수동 모멘트를 앎
         self.spine_passive = True
+        self._sp_val = 0.0
+        # 탄성 힘줄 (tendon.py): 근섬유 길이를 상태로 적분. 4단계 실험
+        self.tendon_elastic = False
+        self.tendon = None
         self.sp_A, self.sp_B, self.sp_th0 = 1.5, 4.6, np.radians(-20.0)
         _j = self.jid.get("flex_extension")
         self._sp_adr = int(self.m.jnt_qposadr[_j]) if _j is not None else -1
@@ -267,6 +271,11 @@ class World:
         self.body_err = 0.0
 
         mujoco.mj_resetData(m, d)
+        self._sp_val = 0.0                                  # qfrc_applied 가 0 으로 지워짐 → 누적 외력 기록도 0
+        if self.tendon is not None:
+            if self.tendon.qcorr is not None:
+                self.tendon.qcorr[:] = 0.0
+            self.tendon.reset()                             # 자세가 바뀌었으니 근섬유 상태를 새 자세 평형에서 다시
         d.qpos[:] = self.frames_q[0]
         mujoco.mj_kinematics(m, d)
         # 배치: 발 지지 → 발바닥을 바닥에, 아니면 최저점을 clearance 높이에
@@ -432,11 +441,10 @@ class World:
         """굴곡-이완 수동 신전 모멘트 (qfrc_applied). 물리 스텝마다 + 사전 버티기 계획 전에 (제어기가 외력 항으로 앎)."""
         if self._sp_dof < 0:
             return
-        if not self.spine_passive:
-            d.qfrc_applied[self._sp_dof] = 0.0
-            return
         ex = self.sp_th0 - d.qpos[self._sp_adr]                    # 문턱(−20°)을 넘은 굴곡 rad
-        d.qfrc_applied[self._sp_dof] = self.sp_A * (np.exp(self.sp_B * ex) - 1.0) if ex > 0 else 0.0
+        val = self.sp_A * (np.exp(self.sp_B * ex) - 1.0) if (self.spine_passive and ex > 0) else 0.0
+        d.qfrc_applied[self._sp_dof] += val - self._sp_val          # 다른 외력(탄성 힘줄 보정)과 같이 쓰므로 직전 값만 바꿈
+        self._sp_val = val
 
     # ------------------------------------------------------------------
     def _build_props(self):
@@ -1135,6 +1143,13 @@ class World:
             if self.equipment.floor_z is not None:
                 self.equipment.floor_apply(self)
             self._apply_spine_passive(d)
+            if self.tendon_elastic:
+                if self.tendon is None:
+                    from .tendon import ElasticTendon
+                    self.tendon = ElasticTendon(m, self.ctrl.mus, self.ctrl.actadr)
+                self.tendon.step(d, m.opt.timestep)
+            elif self.tendon is not None and self.tendon.qcorr is not None and self.tendon.qcorr.any():
+                self.tendon.remove(d)
             mujoco.mj_step(m, d)
             for s in self.active_supports:   # 링 손잡이는 손의 수평 위치를 따라감 (줄 진자 근사)
                 if self.sup_kind[s] == "rope":
