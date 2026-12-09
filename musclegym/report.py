@@ -37,7 +37,7 @@ def build(profile=None, out=None):
         seg = w.body.segment_lengths()
         L += ["## 현재 몸 (저장 상태)", "",
               f"- 체절 길이 cm: " + ", ".join(f"{k} {v:.1f}" for k, v in seg.items()),
-              f"- 몸무게 {w.body.total_kg:.1f} kg, 체지방 {w.body.fat_pct():.1f} %, 근육량 {getattr(w.body, 'muscle_kg', 0.0):.1f} kg", ""]
+              f"- 몸무게 {w.body.mass_kg:.1f} kg, 체지방 {w.body.fat_pct():.1f} %, 근육량 {getattr(w.body, 'muscle_kg', 0.0):.1f} kg", ""]
     except Exception as e:      # 보고서는 몸 없이도 만듦
         L += [f"(몸 정보 못 읽음: {e!r})", ""]
     v = _load(os.path.join(HOME, "validate.json"))

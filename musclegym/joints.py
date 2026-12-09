@@ -144,7 +144,7 @@ class JointHealth:
             return
         h, ph, m = self.h, self.h.phys, self.m
         mujoco.mj_rnePostConstraint(m, d)
-        BW = max(h.body.total_kg, 1) * 9.81 * max(world.gravity_scale, 0.1)
+        BW = max(h.body.mass_kg, 1) * 9.81 * max(world.gravity_scale, 0.1)
         F = np.abs(d.actuator_force[self.mus])
         # 외부 성분 (정역학): 관절 아래 몸통 무게 − 그 부분에 걸린 지지 반력 (손·발).
         # (MuJoCo 내부 상호작용력은 무릎 슬개골 결합 등 등식 구속의 내력이 섞여 쓰지 않음)

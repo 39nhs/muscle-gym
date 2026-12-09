@@ -123,6 +123,10 @@ class QuickTests(unittest.TestCase):
         self.assertGreater(dz, 0.025)
         self.assertLess(dz, 0.05)
         self.assertAlmostEqual(w.equipment.floor_F, 40.0 * 9.81, delta=5.0)
+        b = w.h.body                                     # 관절 부하 BW 기준 = 바 무게를 뺀 몸무게
+        self.assertGreater(b.load_kg, 40.0 - 0.1)
+        self.assertAlmostEqual(b.mass_kg, b.total_kg - b.load_kg, places=6)
+        self.assertLess(b.mass_kg, b.total_kg - 39.9)
         acc = {}
         for ease in ("quintic", "cos"):
             w.act.ease = ease

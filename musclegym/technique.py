@@ -533,7 +533,7 @@ def _evaluate(key, params, opts, t_wall):
         return dict(base, fail=True, infeasible=True, why="기구학 불가: " + w.tech_infeasible, err=99.0, reps=0,
                     wall=time.time() - t_wall)
     J = w.h.joints
-    BWN = w.h.body.total_kg * 9.81
+    BWN = w.h.body.mass_kg * 9.81
     ix = {k: JKEYS.index(k) for k in ("lumbar", "knee_r", "knee_l", "hip_r", "hip_l")}
     knee_q = w.m.jnt_qposadr[w.jid["knee_angle_r"]]
     chunk = w.ctrl_every                       # 제어 주기(100 Hz)마다 표본

@@ -46,7 +46,7 @@ def _set(key, kg=0.0, T=10.0, save=None, **kw):
             knee.append(J.load[ik])
             lum.append(J.load[il])
     return dict(reps=int(w.reps), result=w.result or "", met_W=float(np.mean(met)), hr=float(w.h.hr), map=float(w.h.ans.map),
-                knee_BW=float(np.percentile(knee, 95)), lumbar_N=float(np.percentile(lum, 95) * w.h.body.total_kg * 9.81))
+                knee_BW=float(np.percentile(knee, 95)), lumbar_N=float(np.percentile(lum, 95) * w.h.body.mass_kg * 9.81))
 
 
 def _bike(power, cadence=60.0, save=None):

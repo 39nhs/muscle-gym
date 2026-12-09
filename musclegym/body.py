@@ -620,8 +620,13 @@ class Body:
         """몸이 아닌 것: 외부 웨이트 + 옷 + 주머니."""
         return float(sum(self.loads.values()) + sum(self.pockets.values()) + getattr(self, "clothes_kg", 0.0)) + sum(self.equip.values())
 
+    @property
+    def mass_kg(self):
+        """몸무게 = 전체 − 웨이트·옷·주머니. 관절 부하 BW 의 기준 (문헌 BW 는 들고 있는 무게를 뺀 체중)."""
+        return self.total_kg - self.load_kg
+
     def fat_pct(self):
-        body = self.total_kg - self.load_kg
+        body = self.mass_kg
         return 100 * self.fat_kg / max(body, 1)
 
     def lean_kg(self):

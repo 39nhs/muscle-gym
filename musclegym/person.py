@@ -195,7 +195,7 @@ def apply_to_save(profile: dict, save_path=None, log=print, method="torque"):
     w.phys.save(save_path) if save_path else w.phys.save()
     for n in notes:
         log("  " + n)
-    log("체절 길이 cm: " + ", ".join(f"{k} {v:.1f}" for k, v in w.body.segment_lengths().items()) + f"   몸무게 {w.body.total_kg:.1f} kg")
+    log("체절 길이 cm: " + ", ".join(f"{k} {v:.1f}" for k, v in w.body.segment_lengths().items()) + f"   몸무게 {w.body.mass_kg:.1f} kg")
     return w
 
 
