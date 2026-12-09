@@ -192,6 +192,11 @@ def apply_to_save(profile: dict, save_path=None, log=print, method="torque"):
     g["fiber_count"] = fc
     w.body.set_genome(Genome.from_dict(g), reset_fat="fat_frac" in upd)
     w.phys.apply()
+    if "lesions" in profile:
+        # 근육 손실 (파열·마비·부분): 측정값 파일의 목록으로 바꿈 (빈 목록 = 모두 해제)
+        from . import lesion
+        lesion.clear(w.phys)
+        notes += ["근육 손실: " + d for d in lesion.apply(w.phys, profile["lesions"])] if profile["lesions"] else ["근육 손실 없음 (해제)"]
     w.phys.save(save_path) if save_path else w.phys.save()
     for n in notes:
         log("  " + n)

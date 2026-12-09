@@ -715,7 +715,8 @@ class App(PhysioTabs):
         if not path:
             return
         with open(path, encoding="utf-8") as f:
-            upd, notes = genome_updates(json.load(f))
+            prof = json.load(f)
+        upd, notes = genome_updates(prof)
         g = self.w.body.genome.to_dict()
         fc = dict(g.get("fiber_count", {}))
         fc.update(upd.pop("fiber_count", {}))
@@ -724,6 +725,10 @@ class App(PhysioTabs):
         with self.viewer.lock():
             self.w.body.set_genome(Genome.from_dict(g), reset_fat="fat_frac" in upd)
             self.w.phys.apply()
+            if "lesions" in prof:
+                from . import lesion
+                lesion.clear(self.w.phys)
+                notes += ["근육 손실: " + d for d in lesion.apply(self.w.phys, prof["lesions"] or [])]
             self.w.start(self.w.act.key)
         for k, v in self.v_gl.items():
             if k in g:

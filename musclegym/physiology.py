@@ -36,6 +36,9 @@ ACT_RECOVERY = [1.0, 1.15, 0.95, 0.6]       # 손상 회복 배율
 ACT_NEAT = [150, 400, 700, 1500]            # 하루 활동 소비 kcal
 CARB_LEVELS = {"저탄수": 0.2, "보통": 0.5, "고탄수": 0.65}   # 열량 중 탄수화물 비율 → 혈당 → 근 글리코겐
 GLYCO_G_PER_KG = 15.0                                          # 근육 1 kg 당 글리코겐 최대 g
+LES_EPS = 1e-6     # 마비·파열 근육의 힘 배율 (0 대신 — F0 로 나누는 코드 보호)
+LES_FLOOR = 0.5    # 마비·파열 근육 위축 바닥 (굵기). 완전 척수손상 뒤 근육 크기 ~50 % 작음 (Castro 1999 인용 수치)
+LES_TAU_WK = 10.0  # 위축 시간상수 (주): 6 주 −20 %, 24 주 −45 % (조정값)
 
 
 ABS_GAIN = 1.8    # 몸통 굴곡근 보정 (아래 설명). 1.6 은 푸시업 2회째에 엉덩이가 처짐
@@ -141,6 +144,10 @@ class Physiology:
         self.neural = np.full(n, 0.85)     # 신경 적응 (운동 단위 동원 능력): 초보 근력 향상의 주 원인
         self.peak_damage = np.zeros(n)
         self.hours_idle = np.zeros(n)      # 마지막 자극 후 경과 시간
+        # 근육 손실 (lesion.py): 종류 0 없음 · 1 부분 · 2 마비 · 3 파열, 남은 근섬유 비율 (부분 손실)
+        self.lesion_kind = np.zeros(n, dtype=int)
+        self.lesion_fib = np.ones(n)
+        self.lesion_desc: list[str] = []
         self.cns = 0.0
         self.sleep_debt = 0.0
         self.clock_h = 8.0                 # 1일차 아침 8시
@@ -159,8 +166,8 @@ class Physiology:
 
     @property
     def growth(self) -> np.ndarray:
-        """모델 기준 근력 배율 (근섬유 수 × 굵기)."""
-        return self.body.fiber_count * self.size
+        """모델 기준 근력 배율 (근섬유 수 × 굵기 × 근육 손실로 남은 근섬유)."""
+        return self.body.fiber_count * self.size * self.lesion_fib
 
     @property
     def gmax(self) -> float:
@@ -198,8 +205,11 @@ class Physiology:
     # ------------------------------------------------------------------ 물리 반영
     def apply(self):
         g = self.growth if not self.god_mode else np.maximum(self.growth, 4.0)
-        self.m.actuator_gainprm[self.mus, 2] = self.F0_gain * g
-        self.m.actuator_biasprm[self.mus, 2] = self.F0_bias * g
+        # 마비·파열: 능동 힘 없음, 파열은 수동 장력도 없음 (0 대신 아주 작은 값 — F0 로 나누는 코드가 있음)
+        ga = np.where(self.lesion_kind >= 2, LES_EPS, 1.0)
+        gb = np.where(self.lesion_kind == 3, LES_EPS, 1.0)
+        self.m.actuator_gainprm[self.mus, 2] = self.F0_gain * g * ga
+        self.m.actuator_biasprm[self.mus, 2] = self.F0_bias * g * gb
         self.m.tendon_width[self.anat.tendon] = self.width0 * np.sqrt(self.growth) * self.width_scale
         self.body.apply_mass(self.growth)
         asx = getattr(self.body, "age_sex", None)
@@ -215,6 +225,9 @@ class Physiology:
                     circ.scale_body(f)
 
     def amax(self) -> np.ndarray:
+        return np.where(self.lesion_kind >= 2, 0.0, self._amax())     # 마비·파열 근육은 켤 수 없음
+
+    def _amax(self) -> np.ndarray:
         if self.no_fatigue or self.god_mode:
             return np.clip(self.neural * (1 - 0.85 * self.injury), 0.05, 1) if not self.god_mode else np.ones_like(self.fatigue)
         gf = 0.65 + 0.35 * np.clip(self.glyco / 0.4, 0, 1)
@@ -392,7 +405,11 @@ class Physiology:
             self.neural -= dt * 0.0005 * (self.neural - 0.85) * (self.hours_idle > 72)
             if self.energy_balance() < -400 and self.protein < 1.2:
                 self.size -= dt * self.time_scale * 0.00008 * (-self.energy_balance() / 1000) * (self.size - 0.7)
-            self.size = np.clip(self.size, 0.6, g.size_max)
+            # 마비·파열 근육: 쓰지 못해 위축 (바닥 LES_FLOOR, τ LES_TAU_WK 주 — 쓰지 않는 디트레이닝보다 훨씬 빠르고 깊음)
+            les = self.lesion_kind >= 2
+            if les.any():
+                self.size[les] += (LES_FLOOR - self.size[les]) * (1 - np.exp(-dt * self.time_scale / (24 * 7 * LES_TAU_WK)))
+            self.size = np.clip(self.size, np.where(les, 0.3, 0.6), g.size_max)
             # 중추 피로·수면
             self.cns *= np.exp(-dt / (6.0 if asleep else 24.0))
             self.sleep_debt = max(0.0, self.sleep_debt - dt) if asleep else self.sleep_debt + 0.5 * dt
@@ -494,7 +511,8 @@ class Physiology:
                     genome=self.body.genome.to_dict(), fat_kg=self.body.fat_kg, loads=self.body.loads,
                     pockets=self.body.pockets, pocket_items=self.body.pocket_items, jiggle=self.body.jiggle,
                     homeostasis=self.h.to_dict(),
-                    cleared=self.cleared, best_reps=self.best_reps, train_log=self.train_log)
+                    cleared=self.cleared, best_reps=self.best_reps, train_log=self.train_log,
+                    lesion=dict(kind=self.lesion_kind.tolist(), fib=self.lesion_fib.tolist(), desc=self.lesion_desc))
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
 
@@ -518,6 +536,11 @@ class Physiology:
         self.h.from_dict(data.get("homeostasis", {}))
         for k, v in data["arrays"].items():
             setattr(self, k, np.array(v, dtype=float))
+        les = data.get("lesion")
+        if les:
+            self.lesion_kind = np.array(les["kind"], dtype=int)
+            self.lesion_fib = np.array(les["fib"], dtype=float)
+            self.lesion_desc = list(les.get("desc", []))
         if "fat_fast" not in data["arrays"]:          # 예전 저장: 2상 피로가 없으면 합계를 빠른 70 %·느린 30 % 로 나눔 (안 하면 첫 갱신에서 피로가 0 으로 지워짐)
             self.fat_fast, self.fat_slow = 0.7 * self.fatigue, 0.3 * self.fatigue
         for k, v in data["scalars"].items():

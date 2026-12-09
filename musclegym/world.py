@@ -1090,6 +1090,9 @@ class World:
                 if inv.any():
                     mu = self.ctrl.mus
                     d.ctrl[mu] = np.maximum(d.ctrl[mu], inv)
+                les = self.phys.lesion_kind >= 2                         # 마비·파열 근육: 신경 신호가 닿지 않음 (쥐도 안 남)
+                if les.any():
+                    d.ctrl[self.ctrl.mus[les]] = 0.0
                 a = d.act[self.ctrl.actadr]
                 for msg in self.phys.update(a, dtc, d, self):
                     self.log(msg)

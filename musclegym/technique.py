@@ -497,6 +497,10 @@ def _new_world(opts):
         g = Genome.from_dict(dict(w.body.genome.to_dict(), **opts["genome"]))
         w.body.set_genome(g, reset_fat=False)
         w.phys.apply()
+    if opts.get("lesion"):
+        # 근육 손실 (파열·마비·부분) — lesion.py 사양 목록
+        from .lesion import apply as lesion_apply
+        lesion_apply(w.phys, opts["lesion"])
     w.phys.no_injury = True
     kg = opts.get("kg", 40.0)
     w.equipment.load_kg = max(kg, 20.0)      # 바벨은 봉 20 kg 이 최소
@@ -947,6 +951,15 @@ def compare(keys, opts, workers=5, log=print):
     return res
 
 
+LESION_HELP = ("근육 손실 JSON (lesion.py), 예 '{\"preset\": \"distal_biceps\", \"side\": \"r\"}' 또는 "
+               "'[{\"muscles\": [\"soleus\"], \"side\": \"l\", \"kind\": \"partial\", \"frac\": 0.5}]'")
+
+
+def _lesion_arg(text):
+    from .lesion import parse
+    return parse(text) or None
+
+
 def main():
     import argparse
     if len(sys.argv) > 1 and sys.argv[1] == "compare":
@@ -956,8 +969,9 @@ def main():
         q.add_argument("--kg", type=float, default=20.0)
         q.add_argument("--rel", type=float, default=None, help="각 운동 모델 1RM 의 이 비율로 비교 (예 0.7)")
         q.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
+        q.add_argument("--lesion", default=None, help=LESION_HELP)
         a = q.parse_args()
-        compare(a.keys, dict(kg=a.kg, reps=2, rel=a.rel), a.workers)
+        compare(a.keys, dict(kg=a.kg, reps=2, rel=a.rel, lesion=_lesion_arg(a.lesion)), a.workers)
         return
     if len(sys.argv) > 1 and sys.argv[1] == "onerm":
         q = argparse.ArgumentParser()
@@ -983,6 +997,7 @@ def main():
     p.add_argument("--tempo", action="store_true", help="템포(1회 시간)도 최적화")
     p.add_argument("--basic", action="store_true", help="스탠스·발 각도·정강이만 (상체·뒤꿈치·바 위치 손잡이 끔)")
     p.add_argument("--genome", default=None, help='유전형 덮어쓰기 JSON, 예 {"seg_thigh": 1.1, "rom_ankle_df": 30}')
+    p.add_argument("--lesion", default=None, help=LESION_HELP)
     p.add_argument("--tag", default="", help="결과 파일 이름 뒤에 붙임 (tech_<동작>_<tag>.json)")
     p.add_argument("--depth", type=float, default=None,
                    help="과제 깊이 직접 지정 m (스쿼트: 고관절−무릎 높이, 데드리프트: 손−뒤꿈치 높이, 예 0.40 = 무릎 아래)")
@@ -992,7 +1007,7 @@ def main():
     def log(s):
         print(f"[{time.time()-t0:6.0f}s] {s}", flush=True)
     opts = dict(kg=a.kg, power=a.power, cadence=a.cadence, reps=a.reps, inner_met=a.inner_met, depth=a.depth,
-                genome=json.loads(a.genome) if a.genome else None, tag=a.tag)
+                genome=json.loads(a.genome) if a.genome else None, tag=a.tag, lesion=_lesion_arg(a.lesion))
     optimize(a.activity, opts, a.workers, a.rounds, a.sweep, a.objective, a.save, log, a.tempo, extra=not a.basic)
 
 

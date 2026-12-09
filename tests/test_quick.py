@@ -186,6 +186,42 @@ class QuickTests(unittest.TestCase):
         self.assertLess(ped, 3.0 * b.r * om ** 2 + 2.0)
         w.start("squat")
 
+    # 근육 손실: 파열 = 능동·수동 0, 마비 = 능동 0·수동 남음, 부분 = 비율만큼; 좌우 따로; 저장·불러오기; 해제
+    def test_muscle_lesion(self):
+        from musclegym import lesion
+        from musclegym.world import World
+        w = self.w
+        ph, m, nm = w.phys, w.m, w.phys.anat.names
+        mus = ph.mus
+        i = {n: nm.index(n) for n in ("BIClong", "BIClong_l", "soleus_r", "soleus_l", "tibant_r")}
+        g0, b0 = m.actuator_gainprm[mus, 2].copy(), m.actuator_biasprm[mus, 2].copy()
+        lesion.apply(ph, [dict(preset="distal_biceps", side="r"), dict(muscles=["soleus"], side="l", kind="partial", frac=0.5),
+                          dict(preset="peroneal_nerve", side="r")])
+        g, b, a = m.actuator_gainprm[mus, 2], m.actuator_biasprm[mus, 2], ph.amax()
+        self.assertLess(g[i["BIClong"]], 1e-3 * g0[i["BIClong"]])          # 파열: 능동
+        self.assertLess(b[i["BIClong"]], 1e-3 * b0[i["BIClong"]])          #        수동
+        self.assertEqual(a[i["BIClong"]], 0.0)
+        self.assertAlmostEqual(g[i["BIClong_l"]], g0[i["BIClong_l"]])       # 반대쪽 그대로
+        self.assertAlmostEqual(g[i["soleus_l"]] / g0[i["soleus_l"]], 0.5)   # 부분 50 %
+        self.assertAlmostEqual(g[i["soleus_r"]], g0[i["soleus_r"]])
+        self.assertLess(g[i["tibant_r"]], 1e-3 * g0[i["tibant_r"]])         # 마비: 능동 0
+        self.assertAlmostEqual(b[i["tibant_r"]], b0[i["tibant_r"]])         #        수동 남음
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "save.json")
+            ph.save(path)
+            w2 = World()
+            self.assertTrue(w2.phys.load(path))
+            w2.phys.apply()
+        self.assertEqual(int(w2.phys.lesion_kind[i["BIClong"]]), lesion.RUPTURE)
+        self.assertEqual(len(w2.phys.lesion_desc), 3)
+        self.assertLess(w2.m.actuator_gainprm[mus[i["BIClong"]], 2], 1e-3 * g0[i["BIClong"]])
+        with self.assertRaises(ValueError):
+            lesion.apply(ph, dict(preset="no_such"))
+        lesion.clear(ph)
+        np.testing.assert_allclose(m.actuator_gainprm[mus, 2], g0)
+        np.testing.assert_allclose(m.actuator_biasprm[mus, 2], b0)
+        self.assertGreater(float(ph.amax()[i["BIClong"]]), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

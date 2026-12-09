@@ -568,6 +568,7 @@ class PhysioTabs:
         self.tv_tendon = tt
         self.lbl_jstate = ttk.Label(t, text="", font=("Consolas", 9), justify="left")
         self.lbl_jstate.pack(anchor="w", pady=4)
+        self._lesion_panel(t)
         ttk.Label(t, text="개인 형질", style="Big.TLabel").pack(anchor="w")
         self.v_flex = tk.DoubleVar(value=J.flex)
         self._scale(t, "유연성 (가동범위)", self.v_flex, 0.7, 1.3, 0.01, lambda: setattr(J, "flex", self.v_flex.get()), "{:.2f}")
@@ -583,6 +584,58 @@ class PhysioTabs:
                            "  건강한 사람은 정상 측굴(~35°)로 닿지 않고, 갈비뼈가 장기를 손상시킨다는 근거는 없습니다.\n"
                            "· 유연성(가동범위)은 인대 끝범위 부하·염좌·담 결림(크리프)에 관여합니다. 스트레칭 효과는 2주 이상, 안 하면 서서히 감소."),
                   style="Dim.TLabel", justify="left").pack(anchor="w")
+
+    def _lesion_panel(self, t):
+        """근육 손실 (파열·마비·부분) — lesion.py. 영구 손상이라 '부상 치료'로 낫지 않음, 여기서 해제."""
+        from . import lesion
+        an = self.w.anat
+        ttk.Label(t, text="근육 손실 (파열 · 마비 · 부분 손실)", style="Big.TLabel").pack(anchor="w", pady=(6, 0))
+        sides = {"오른쪽": "r", "왼쪽": "l", "양쪽": "both"}
+        kinds = {"파열 (능동·수동 0)": "rupture", "마비 (능동 0, 수동 남음)": "paralysis", "부분 손실": "partial"}
+        r = ttk.Frame(t); r.pack(fill="x", pady=2)
+        ttk.Label(r, text="흔한 손상").pack(side="left")
+        pl = {v[0]: k for k, v in lesion.PRESETS.items()}
+        cb_p = ttk.Combobox(r, values=list(pl), width=30, state="readonly"); cb_p.current(0); cb_p.pack(side="left", padx=3)
+        cb_ps = ttk.Combobox(r, values=list(sides), width=6, state="readonly"); cb_ps.current(0); cb_ps.pack(side="left", padx=3)
+        r2 = ttk.Frame(t); r2.pack(fill="x", pady=2)
+        ttk.Label(r2, text="근육군").pack(side="left")
+        cb_g = ttk.Combobox(r2, values=[f"{k} · {lab}" for k, lab in zip(an.keys, an.labels)], width=22, state="readonly")
+        cb_g.current(0); cb_g.pack(side="left", padx=3)
+        cb_gs = ttk.Combobox(r2, values=list(sides), width=6, state="readonly"); cb_gs.current(0); cb_gs.pack(side="left", padx=3)
+        cb_k = ttk.Combobox(r2, values=list(kinds), width=20, state="readonly"); cb_k.current(0); cb_k.pack(side="left", padx=3)
+        ttk.Label(r2, text="남은 %").pack(side="left")
+        v_frac = tk.IntVar(value=50)
+        ttk.Spinbox(r2, from_=0, to=100, increment=5, textvariable=v_frac, width=5).pack(side="left", padx=3)
+        lbl = ttk.Label(t, text="", style="Dim.TLabel", justify="left")
+
+        def show():
+            lbl.configure(text="\n".join("· " + d for d in self.w.phys.lesion_desc) or "· 없음")
+
+        def do(spec):
+            try:
+                with self.viewer.lock():
+                    for d in lesion.apply(self.w.phys, spec):
+                        self.w.log("근육 손실: " + d)
+                    self.w.start(self.w.act.key)
+            except ValueError as e:
+                self.w.log(f"근육 손실 적용 못 함: {e}")
+            show()
+
+        def clear():
+            with self.viewer.lock():
+                lesion.clear(self.w.phys)
+                self.w.start(self.w.act.key)
+            self.w.log("근육 손실 모두 해제")
+            show()
+        ttk.Button(r, text="적용", command=lambda: do(dict(preset=pl[cb_p.get()], side=sides[cb_ps.get()]))).pack(side="left", padx=3)
+        ttk.Button(r2, text="적용", command=lambda: do(dict(group=cb_g.get().split(" · ")[0], side=sides[cb_gs.get()],
+                                                         kind=kinds[cb_k.get()], frac=v_frac.get() / 100))).pack(side="left", padx=3)
+        r3 = ttk.Frame(t); r3.pack(fill="x", pady=2)
+        ttk.Button(r3, text="모두 해제", command=clear).pack(side="left")
+        ttk.Label(r3, text="파열·마비 근육은 쓰지 못해 위축 (6주 −20 %, 24주 −45 %). 다른 근육이 알아서 대신함.",
+                  style="Dim.TLabel").pack(side="left", padx=6)
+        lbl.pack(anchor="w")
+        show()
 
     def _stretch(self):
         with self.viewer.lock():

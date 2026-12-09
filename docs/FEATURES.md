@@ -7,7 +7,7 @@
 생리까지 시뮬레이션하고 가장 효율적인 기법을 찾는 프로그램. 게임(근비대 → 맨몸 기술)과 연구 도구(기법 최적화·개인 보정) 두 얼굴.
 
 - 저장소: GitHub `39nhs/muscle-gym` (비공개) · 사본: `G:\내 드라이브\muscle_gym_neon`
-- 검증: 회귀 시험 **통과 17 · 경고 7 · 실패 0**, 단위 시험 10개 통과
+- 검증: 회귀 시험 **통과 17 · 경고 7 · 실패 0**, 단위 시험 11개 통과
 
 ---
 
@@ -24,6 +24,7 @@
 | 세트·반복·휴식 프로토콜 비교 | `python -m musclegym.protocol back_squat --kg 30 --sets 3 --reps 10 --rest 60 180` |
 | 개인 측정값 → 몸 | `python -m musclegym.person docs/person_example.json --apply` (`--kg-ratio` = 옛 보정) |
 | 개인 결과 보고서 | `python -m musclegym.report --profile docs/person_example.json` |
+| 근육 손실 넣고 기법 찾기 | `python -m musclegym.technique back_squat --kg 20 --lesion '{"preset": "achilles", "side": "r"}'` |
 | 스모크 테스트 | `$env:MUSCLEGYM_AUTOTEST=36; python run.py` |
 
 ---
@@ -81,6 +82,14 @@
 - **연골**: 단기 압축(수 시간 회복) + 구조 손상(하중^6, 거의 영구), 나이 영향, 관절액.
 - **인대·힘줄**: 끝범위 하중 → 느슨해짐, 힘줄은 근력보다 늦게 적응(12주+), 급성/만성 부하 비율 > 1.5 경고, 통증 → 근억제.
 - **그 밖의 사고**: 쥐(근경련), 담 결림, 옆구리 결림, 갈비뼈–골반 충돌.
+
+## 6-1. 근육 손실 (`lesion.py`, 관절 탭)
+
+- 근육 하나 단위·좌우 따로 **파열**(능동·수동 0) · **마비**(능동 0, 수동 남음) · **부분 손실**(남은 %). 치료로 낫지 않는 영구 손상.
+- 흔한 손상 8가지 (이두 원위·아킬레스·극상근·대흉근·대퇴사두 힘줄·햄스트링 근위 파열, 액와·온종아리신경 마비), 근육군·근육 이름으로도.
+- 다른 근육이 알아서 대신함 (이두 파열 → 상완근·상완요골근). 파열·마비 근육은 위축 (6주 −20 %, 24주 −45 %).
+- 검증: 이두 원위 파열 팔꿈치 굴곡 −30 % (문헌 −30 % ✔), 회외 −76 % (문헌 −40 % ✘ 너무 큼).
+- 설정: 관절 탭 · 개인 측정 JSON `"lesions"` · `technique --lesion`.
 
 ## 7. 헬스장 기구 · 세션 (`equipment.py`, `bike.py`)
 
@@ -140,6 +149,7 @@
 | 4단계 | 역동역학 1RM 근력 보정(기본), 탄성 힘줄(실험·끔), FL 유지열(버림) | a06be99 |
 | 점검 | 바닥 데드리프트 40 kg 실패는 정상 (L5/S1 230–270 Nm vs 용량 ~300 Nm) | 76b1a44 |
 | 버그 | 관절 부하 BW 기준에서 들고 있는 무게 제외 | 7219769 |
+| 기능 | 근육 손실 (파열·마비·부분, 근육별·좌우) | (이 커밋) |
 
 ## 13. 파일 지도
 
@@ -149,7 +159,7 @@
 | `controller.py`, `tendon.py` | 근육 제어기, 탄성 힘줄(실험) |
 | `world.py`, `poses.py`, `equipment.py`, `bike.py` | 게임 루프·판정, 동작 정의, 기구, 자전거 |
 | `physiology.py`, `energy.py`, `circulation.py`, `blood.py`, `autonomic.py`, `metabolism.py`, `homeostasis.py`, `nutrition.py` | 생리 |
-| `joints.py` | 관절·부상 |
+| `joints.py`, `lesion.py` | 관절·부상, 근육 손실 (파열·마비·부분) |
 | `technique.py`, `protocol.py`, `person.py`, `report.py`, `validate.py`, `learn.py`, `lab.py` | 연구 도구 |
 | `app.py`, `app_physio.py`, `overlay.py`, `skin.py`, `scene.py`, `debugtools.py` | 화면·시각화·디버그 |
 | `docs/REFERENCES.md` · `docs/NEON_REQUEST.md` · `docs/person_example.json` | 문헌 근거 · Neon 요청서 · 개인 측정 예시 |
