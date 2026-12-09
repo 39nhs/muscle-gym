@@ -1,4 +1,4 @@
-"""MyoFullBody 근육 416개를 게임용 근육군으로 묶는다 (좌우 합산)."""
+"""MyoFullBody 근육 416개 + 추가한 견갑흉곽 근육 6개(승모근 상·하부, 전거근 하부 ×좌우)를 게임용 근육군으로 묶는다 (좌우 합산)."""
 from __future__ import annotations
 
 import re
@@ -30,6 +30,7 @@ GROUPS = [
     ("adductor", "내전근", r"^(add|grac)"),
     ("calves", "종아리", r"^(gas|soleus|tibpost|per|fdl|fhl)"),
     ("shin", "정강이", r"^(tibant|edl|ehl)"),
+    ("scap", "승모근·전거근 (어깨뼈)", r"^(TRAP|SERR)"),
 ]
 
 

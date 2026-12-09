@@ -157,6 +157,22 @@ def torque_fiber_counts(profile: dict, save_path=None, log=print) -> dict:
     if not lifts:
         return {}
     wu, wm = _world_for(upd, save_path), _world_for({}, save_path)
+    # 손상(파열·마비·부분)을 가진 채 잰 1RM: 그 근육군의 남은 몫만으로 든 무게 → 남은 근육 근력 = 비율 ÷ 남은 몫.
+    # (예전엔 손상 없는 모델과 비교해, 이두 파열로 컬이 약한 사람의 상완근·상완요골근까지 약하게 잡았음)
+    avail = {}
+    les = profile.get("lesions") or []
+    if les:
+        from . import lesion
+        lesion.clear(wu.phys)
+        lesion.apply(wu.phys, les)
+        ph = wu.phys
+        F0 = ph.F0_gain * ph.lesion_fib
+        ok = np.where(ph.lesion_kind >= lesion.PARALYSIS, 0.0, 1.0)
+        for gi, key in enumerate(ph.anat.keys):
+            mem = ph.anat.members[gi]
+            if len(mem):
+                avail[key] = float((F0[mem] * ok[mem]).sum() / max(ph.F0_gain[mem].sum(), 1e-9))
+        lesion.clear(wu.phys)
     ratios = {}
     for lift, kg in lifts.items():
         tu, tm = static_torques(wu, lift, kg), static_torques(wm, lift, MODEL_1RM[lift])
@@ -164,7 +180,10 @@ def torque_fiber_counts(profile: dict, save_path=None, log=print) -> dict:
             r = tu[j] / max(tm[j], 1e-6)
             log(f"  {lift} {j}: 사용자 {kg:.0f} kg {tu[j]:.0f} Nm ÷ 모델 {MODEL_1RM[lift]:.0f} kg {tm[j]:.0f} Nm = ×{r:.2f}  (kg 비율 ×{kg / MODEL_1RM[lift]:.2f})")
             for g in groups:
-                ratios.setdefault(g, []).append(r)
+                a = avail.get(g, 1.0)
+                if a < 0.999:
+                    log(f"    {g}: 손상으로 남은 몫 {a:.0%} → 남은 근육 ×{r / max(a, 0.2):.2f}")
+                ratios.setdefault(g, []).append(r / max(a, 0.2))
         for g in KG_ONLY.get(lift, ()):
             ratios.setdefault(g, []).append(kg / MODEL_1RM[lift])
     return {g: round(float(np.clip(np.exp(np.mean(np.log(v))), 0.5, 2.0)), 3) for g, v in ratios.items()}

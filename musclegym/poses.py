@@ -86,10 +86,13 @@ def root_quat(pose: dict) -> np.ndarray:
 # ---------------------------------------------------------------------------
 P = dict  # 가독성
 # pro_sup: + = 엎침(회내, 손바닥 아래), − = 뒤침(회외, 손바닥 위) — 손뼈 위치로 확인 (12-10). 컬·친업은 −80.
+# 바벨·바 엎어 잡기 (오버핸드) = PRONE: 손가락뼈(2·5번 기절골) 방향으로 잰 결과 0 이면 대부분 해머 그립(엄지가 앞/위)이라
+# 엄지가 몸 안쪽을 향하는 오버핸드가 되려면 +80 이 필요 (한계 90). 단, 매달린 자세(HANG: 팔 머리 위)는 0 이 이미 오버핸드.
+PRONE = 80
 
 STAND = P(shoulder_elv=6, elv_angle=0)
 HANG = P(shoulder_elv=165, elv_angle=35, elbow=5, fist=True)
-HANG_TOP = P(shoulder_elv=55, elv_angle=35, elbow=115, fist=True, hip=10)
+HANG_TOP = P(shoulder_elv=55, elv_angle=35, elbow=115, pro_sup=PRONE, fist=True, hip=10)
 CHINUP_TOP = P(shoulder_elv=35, elv_angle=80, elbow=125, pro_sup=-80, fist=True, hip=10)
 PUSH_TOP = P(pitch=74, shoulder_elv=74, elv_angle=80, elbow=0, wrist=-40, spine=0)
 PUSH_BOT = P(pitch=84, shoulder_elv=25, elv_angle=60, elbow=95, wrist=-40)
@@ -102,52 +105,52 @@ PISTOL_BOT = P(shoulder_elv=80, elv_angle=90, hip_r=110, knee_r=120, ankle_r=28,
 LSIT = P(shoulder_elv=8, elv_angle=-20, elbow=0, wrist=-60, hip=92, knee=0, spine=-10)
 PLANCHE_TUCK = P(pitch=80, shoulder_elv=40, elv_angle=85, elbow=0, wrist=-70, hip=125, knee=135, spine=-25)
 PLANCHE = P(pitch=88, shoulder_elv=38, elv_angle=85, elbow=0, wrist=-70, hip=0, knee=0, spine=0)
-FRONT_LEVER_TUCK = P(pitch=-75, shoulder_elv=80, elv_angle=90, elbow=0, fist=True, hip=120, knee=130, spine=-20)
-FRONT_LEVER = P(pitch=-90, shoulder_elv=85, elv_angle=90, elbow=0, fist=True, hip=0, knee=0)
-BACK_LEVER = P(pitch=90, shoulder_elv=80, elv_angle=-90, elbow=0, fist=True, shoulder_rot=0)
+FRONT_LEVER_TUCK = P(pitch=-75, shoulder_elv=80, elv_angle=90, elbow=0, pro_sup=PRONE, fist=True, hip=120, knee=130, spine=-20)
+FRONT_LEVER = P(pitch=-90, shoulder_elv=85, elv_angle=90, elbow=0, pro_sup=PRONE, fist=True, hip=0, knee=0)
+BACK_LEVER = P(pitch=90, shoulder_elv=80, elv_angle=-90, elbow=0, pro_sup=PRONE, fist=True, shoulder_rot=0)
 HANDSTAND = P(pitch=180, shoulder_elv=172, elv_angle=90, elbow=0, wrist=-80, hip=0)
 HUMAN_FLAG = P(roll=-90, shoulder_elv_r=150, elv_angle_r=0, shoulder_elv_l=35, elv_angle_l=0, elbow=0, fist=True)
 IRON_CROSS = P(shoulder_elv=90, elv_angle=0, elbow=0, fist=True)
-MU_PULL = P(shoulder_elv=40, elv_angle=60, elbow=125, fist=True, hip=30)
-MU_TRANS = P(shoulder_elv=30, elv_angle=-60, elbow=125, fist=True, hip=30, pitch=20)
-MU_TOP = P(shoulder_elv=10, elv_angle=-30, elbow=0, fist=True, hip=10)
-OA_PULL_TOP = P(shoulder_elv_r=40, elv_angle_r=40, elbow_r=125, shoulder_elv_l=20, elv_angle_l=0, elbow_l=20, fist=True)
+MU_PULL = P(shoulder_elv=40, elv_angle=60, elbow=125, pro_sup=PRONE, fist=True, hip=30)
+MU_TRANS = P(shoulder_elv=30, elv_angle=-60, elbow=125, pro_sup=PRONE, fist=True, hip=30, pitch=20)
+MU_TOP = P(shoulder_elv=10, elv_angle=-30, elbow=0, pro_sup=PRONE, fist=True, hip=10)
+OA_PULL_TOP = P(shoulder_elv_r=40, elv_angle_r=40, elbow_r=125, pro_sup_r=PRONE, shoulder_elv_l=20, elv_angle_l=0, elbow_l=20, fist=True)
 OA_HANG = P(shoulder_elv_r=165, elv_angle_r=35, elbow_r=5, shoulder_elv_l=20, elv_angle_l=0, elbow_l=20, fist=True)
 OA_PUSH_TOP = P(pitch=74, shoulder_elv_r=74, elv_angle_r=80, elbow_r=0, wrist_r=-40, shoulder_elv_l=20, elv_angle_l=-60, elbow_l=90, hip_add=-15)
 # 기구 운동 자세
 BSQ_TOP = P(shoulder_elv=70, elv_angle=15, elbow=125, shoulder_rot=50, fist=True)
 BSQ_BOT = P(shoulder_elv=70, elv_angle=15, elbow=125, shoulder_rot=50, fist=True, hip=75, knee=98, ankle=33, spine=-8)   # 하이바 패럴렐: 상체 ~35°
-DL_TOP = P(shoulder_elv=8, elv_angle=60, elbow=0, fist=True)
+DL_TOP = P(shoulder_elv=8, elv_angle=60, elbow=0, pro_sup=PRONE, fist=True)
 # 바닥에서 드는 데드리프트: 바(원판 반지름 22.5 cm)가 바닥에 있는 시작 자세 — 고관절 ~110°, 무릎 ~100°, 허리 약간 굽힘 (척추 전체 −15°)
-DLF_BOT = P(shoulder_elv=50, elv_angle=70, elbow=0, fist=True, hip=108, knee=100, ankle=22, spine=-15)   # 팔 면각 70°: 손이 무릎 바깥 (90° 면 팔뚝이 허벅지·정강이를 8 cm 파고듦; 75° 는 발끝을 벌린 스탠스에서 팔뚝-허벅지 3.7 cm 겹침)
-DL_BOT = P(shoulder_elv=33, elv_angle=90, elbow=0, fist=True, hip=75, knee=60, ankle=15, spine=-5)   # 허리 중립, 팔은 수직(바가 어깨 아래·발 중앙 위)
+DLF_BOT = P(shoulder_elv=50, elv_angle=70, elbow=0, pro_sup=PRONE, fist=True, hip=108, knee=100, ankle=22, spine=-15)   # 팔 면각 70°: 손이 무릎 바깥 (90° 면 팔뚝이 허벅지·정강이를 8 cm 파고듦; 75° 는 발끝을 벌린 스탠스에서 팔뚝-허벅지 3.7 cm 겹침)
+DL_BOT = P(shoulder_elv=33, elv_angle=90, elbow=0, pro_sup=PRONE, fist=True, hip=75, knee=60, ankle=15, spine=-5)   # 허리 중립, 팔은 수직(바가 어깨 아래·발 중앙 위)
 # 오버헤드 프레스 경로: 바 높이마다 (어깨 거상·팔꿈치) 정적 토크/근력 비율 최댓값이 가장 작은 자세를 격자 탐색으로 고름
 # (사람도 가장 편한 경로를 택함). 결과는 실제 프레스와 같음 — 바는 머리 높이까지 어깨 앞 ~20 cm(전완이 거의 수직)로
 # 올라가다가 머리 위에서 어깨 위로 돌아옴. 빈 바 20 kg 기준 최악 비율 ~0.4
-OHP_BOT = P(shoulder_elv=55, elv_angle=85, elbow=135, pro_sup=0, fist=True)
-OHP_TOP = P(shoulder_elv=172, elv_angle=80, elbow=5, pro_sup=0, fist=True)
-OHP_MID = [P(shoulder_elv=e, elv_angle=a, elbow=b, pro_sup=0, fist=True)
+OHP_BOT = P(shoulder_elv=55, elv_angle=85, elbow=135, pro_sup=PRONE, fist=True)
+OHP_TOP = P(shoulder_elv=172, elv_angle=80, elbow=5, pro_sup=PRONE, fist=True)
+OHP_MID = [P(shoulder_elv=e, elv_angle=a, elbow=b, pro_sup=PRONE, fist=True)
            for e, a, b in ((70, 85, 120), (95, 72, 105), (115, 66, 85), (135, 70, 70), (160, 78, 35))]
 # 케이블 푸시다운 (높은 도르래): 위팔은 몸통 옆에 고정, 팔꿈치만 굽혔다 폄
-PD_TOP = P(shoulder_elv=12, elv_angle=80, elbow=105, pro_sup=10, fist=True, spine=-5)
-PD_BOT = P(shoulder_elv=12, elv_angle=80, elbow=8, pro_sup=10, fist=True, spine=-5)
+PD_TOP = P(shoulder_elv=12, elv_angle=80, elbow=105, pro_sup=PRONE, fist=True, spine=-5)
+PD_BOT = P(shoulder_elv=12, elv_angle=80, elbow=8, pro_sup=PRONE, fist=True, spine=-5)
 # 랫 풀다운 (앉아서, 머리 위 도르래): 팔을 위로 뻗은 자세 → 바를 가슴 위쪽까지
 LP_TOP = P(hip=90, knee=90, shoulder_elv=160, elv_angle=25, elbow=15, fist=True)
-LP_BOT = P(hip=90, knee=90, shoulder_elv=55, elv_angle=20, elbow=115, fist=True, spine=5)
+LP_BOT = P(hip=90, knee=90, shoulder_elv=55, elv_angle=20, elbow=115, pro_sup=PRONE, fist=True, spine=5)
 # 시티드 케이블 로우: 앉아서 발은 발판, 다리 거의 폄. 팔을 앞으로 뻗은 자세 → 손을 배꼽 쪽으로 당김 (팔꿈치가 몸 뒤로)
 SROW_FWD = P(hip=85, knee=20, ankle=5, shoulder_elv=80, elv_angle=88, elbow=5, fist=True, spine=-10)
 SROW_BACK = P(hip=75, knee=20, ankle=5, shoulder_elv=15, elv_angle=88, elbow=100, fist=True, spine=8)   # 어깨 면각 고정(시상면) — 면각을 보간하면 특이점 통과
 # 자전거 에르고미터: 안장에 앉아 상체 ~20° 숙임, 손은 핸들. 다리 각도는 크랭크 각도별 역기구학으로 덮어씀
 BIKE = P(pitch=20, hip=60, knee=70, ankle=-5, shoulder_elv=45, elv_angle=85, elbow=25, fist=True, spine=-5)
 # 벤치프레스: 벤치에 누움(pitch −90), 발은 바닥 (엉덩이 약간 굽힘, 무릎 ~85°)
-BENCH_TOP = P(pitch=-90, hip=10, knee=85, shoulder_elv=88, elv_angle=88, elbow=0, pro_sup=0, fist=True)
-BENCH_BOT = P(pitch=-90, hip=10, knee=85, shoulder_elv=30, elv_angle=45, elbow=95, pro_sup=0, fist=True)
+BENCH_TOP = P(pitch=-90, hip=10, knee=85, shoulder_elv=88, elv_angle=88, elbow=0, pro_sup=PRONE, fist=True)
+BENCH_BOT = P(pitch=-90, hip=10, knee=85, shoulder_elv=30, elv_angle=45, elbow=95, pro_sup=PRONE, fist=True)
 BENCH_MID = []
 # 프론트 스쿼트: 바를 쇄골·어깨 앞에 (팔꿈치 높이 들고 손가락으로 받침) — 상체가 가장 곧은 바벨 스쿼트
-FSQ_TOP = P(shoulder_elv=85, elv_angle=95, elbow=140, shoulder_rot=0, fist=True)
-FSQ_BOT = P(shoulder_elv=85, elv_angle=95, elbow=140, shoulder_rot=0, fist=True, hip=82, knee=105, ankle=36, spine=-4)
-ROW_BOT = P(shoulder_elv=38, elv_angle=90, elbow=0, fist=True, hip=50, knee=25, spine=-10)   # 상체 ~40° 힌지, 팔 수직 (바가 어깨 바로 아래)
-ROW_TOP = P(shoulder_elv=20, elv_angle=60, elbow=105, fist=True, hip=50, knee=25, spine=-10)
+FSQ_TOP = P(shoulder_elv=85, elv_angle=95, elbow=140, shoulder_rot=0, pro_sup=PRONE, fist=True)
+FSQ_BOT = P(shoulder_elv=85, elv_angle=95, elbow=140, shoulder_rot=0, pro_sup=PRONE, fist=True, hip=82, knee=105, ankle=36, spine=-4)
+ROW_BOT = P(shoulder_elv=38, elv_angle=90, elbow=0, pro_sup=PRONE, fist=True, hip=50, knee=25, spine=-10)   # 상체 ~40° 힌지, 팔 수직 (바가 어깨 바로 아래)
+ROW_TOP = P(shoulder_elv=20, elv_angle=60, elbow=105, pro_sup=PRONE, fist=True, hip=50, knee=25, spine=-10)
 CURL_BOT = P(shoulder_elv=8, elv_angle=60, elbow=8, pro_sup=-80, fist=True)
 CURL_TOP = P(shoulder_elv=12, elv_angle=60, elbow=125, pro_sup=-80, fist=True)
 GOBLET_TOP = P(shoulder_elv=35, elv_angle=90, elbow=135, fist=True)

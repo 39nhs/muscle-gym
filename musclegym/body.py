@@ -219,6 +219,10 @@ class Body:
         self.jnt_range0 = m.jnt_range.copy()
         self.seg_scale = np.ones(m.nbody)      # body 별 길이 배율 (체형)
         self.site_pos0 = m.site_pos.copy()
+        # 체형: 무릎 결합 병진(정강이·무릎뼈가 무릎 각도의 다항식으로 미끄러짐)·뼈 메시도 뼈 길이에 맞춰 늘림
+        self.eq_data0 = m.eq_data.copy()
+        self.mesh_vert0 = m.mesh_vert.copy()
+        self.mesh_changed: set = set()          # 바뀐 메시 id (화면: viewer.update_mesh)
         self.lr0 = m.actuator_lengthrange.copy()
         self.vmax0 = m.actuator_gainprm[:, 6].copy()
         self.total0 = float(self.mass0[self.human].sum())
@@ -344,11 +348,21 @@ class Body:
     def _apply_segments(self):
         """체형(뼈 길이 비율): 뼈의 긴 축 방향 성분만 k 배 (자식 관절 위치·근육 경유점·형상 위치·질량중심).
         굵기·모멘트암의 가로 성분은 그대로 (Neon 지적: 3차원으로 늘리면 뼈가 굵어지고 모멘트암이 같이 변함).
-        질량 ×k (같은 굵기), 관성 = 2차 모멘트 텐서를 긴 축으로 늘려서 다시 계산. 메시(뼈 그림)는 그대로 (시각만)."""
+        질량 ×k (같은 굵기), 관성 = 2차 모멘트 텐서를 긴 축으로 늘려서 다시 계산. 무릎 결합 병진 계수·뼈 메시도 긴 축으로 늘림."""
         m, g = self.m, self.genome
         m.body_pos[:] = self.body_pos0
         m.body_ipos[:] = self.body_ipos0
         m.geom_pos[:] = self.geom_pos0
+        slide_eq = [e for e in range(m.neq) if m.eq_type[e] == mujoco.mjtEq.mjEQ_JOINT and m.eq_obj2id[e] >= 0
+                    and m.jnt_type[m.eq_obj1id[e]] == mujoco.mjtJoint.mjJNT_SLIDE]
+        for e in slide_eq:
+            m.eq_data[e, :5] = self.eq_data0[e, :5]
+        prev_mesh = set(self.mesh_changed)
+        for mid in prev_mesh:
+            a, n = m.mesh_vertadr[mid], m.mesh_vertnum[mid]
+            m.mesh_vert[a:a + n] = self.mesh_vert0[a:a + n]
+        mesh_ref = np.bincount(m.geom_dataid[m.geom_type == mujoco.mjtGeom.mjGEOM_MESH], minlength=m.nmesh)
+        self.mesh_changed = set()
         self.base = self.base0.copy()
         self.inertia0 = self.inertia_orig.copy()
         self.seg_scale = np.ones(m.nbody)
@@ -379,6 +393,30 @@ class Body:
                         if abs(R.reshape(3, 3)[:, 2] @ u) > 0.8:          # 뼈와 나란한 충돌 형상만 길이를 늘림
                             m.geom_size[gi, 1] = self.geom_size0[gi, 1] * k
                 m.body_ipos[b] = stretch(self.body_ipos0[b])
+                # 결합 병진 관절 (자식 몸에 있는 슬라이드, 부모 = 이 뼈 좌표): 다항식 계수 × 뼈 긴 축 성분 배율
+                for e in slide_eq:
+                    j = m.eq_obj1id[e]
+                    cb = m.jnt_bodyid[j]
+                    if m.body_parentid[cb] != b:
+                        continue
+                    Rc = np.zeros(9)
+                    mujoco.mju_quat2Mat(Rc, m.body_quat[cb])
+                    ax = Rc.reshape(3, 3) @ m.jnt_axis[j]
+                    m.eq_data[e, :5] = self.eq_data0[e, :5] * (1.0 + (k - 1.0) * float(ax @ u) ** 2)
+                # 뼈 메시 (그림): 몸 좌표에서 긴 축으로 늘림 (메시 좌표 = 형상 좌표, 여러 형상이 같이 쓰는 메시는 그대로)
+                for gi in geoms:
+                    if m.geom_type[gi] != mujoco.mjtGeom.mjGEOM_MESH:
+                        continue
+                    mid = int(m.geom_dataid[gi])
+                    if mid < 0 or mesh_ref[mid] != 1:
+                        continue
+                    Rg = np.zeros(9)
+                    mujoco.mju_quat2Mat(Rg, m.geom_quat[gi])
+                    Rg = Rg.reshape(3, 3)
+                    Mv = Rg.T @ (np.eye(3) + (k - 1.0) * np.outer(u, u)) @ Rg
+                    a, n = m.mesh_vertadr[mid], m.mesh_vertnum[mid]
+                    m.mesh_vert[a:a + n] = (self.mesh_vert0[a:a + n] @ Mv.T).astype(m.mesh_vert.dtype)
+                    self.mesh_changed.add(mid)
                 self.base[b] = self.base0[b] * k
                 # 관성: 주축 좌표계에서 2차 모멘트 S = tr(I)/2 − I, 긴 축으로 A = 1 + (k−1)uuᵀ 늘림 → I' = tr(S')·1 − S'.
                 # 질량 배율(~k)은 apply_mass 가 곱하므로 여기선 모양만.
@@ -407,6 +445,7 @@ class Body:
             geoms = np.where(m.geom_bodyid == pb)[0]
             m.geom_pos[geoms, 2] = m.geom_pos[geoms, 2] * pw
         self.total_base = float(self.base[self.human].sum())
+        self.mesh_dirty = prev_mesh | self.mesh_changed   # 화면에 다시 올릴 메시 (원래로 돌린 것 포함)
 
     def hip_width(self):
         """좌우 고관절 중심 간격 cm (여성은 골반 폭 ×1.12). 해부학적 Q각은 이 골격에서 대퇴가 선 자세에 수직이라 직접 안 나옴 —

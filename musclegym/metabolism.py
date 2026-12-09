@@ -33,6 +33,11 @@ import numpy as np
 KCAL_FAT, KCAL_CHO, KCAL_PRO = 9.0, 4.0, 4.0
 
 
+# 베타세포 2상(혈당 수준)·1상(혈당 상승 속도) 분비 계수 (insulin_secretion). 1.6·0.7 이면 75 g OGTT 인슐린 정점 112 µU/mL,
+# 혈당 정점 7.3 (사람 정상 내당능: 인슐린 50–100, 혈당 8–9 mmol/L) → 0.8·0.4: OGTT 8.1 @24분·인슐린 85, 700 kcal 일반식 6.4 @50분
+INS_2ND, INS_1ST = 0.8, 0.4
+INS_EX_SUPP = 0.7   # 운동 강도(산소 요구 비율)에 비례한 인슐린 분비 억제 (insulin_secretion)
+
 class Metabolism:
     def __init__(self, h):
         self.h = h
@@ -105,10 +110,13 @@ class Metabolism:
         self._G_prev = G
         resist_comp = 1 / max(bl.insulin_sens, 0.3) ** 0.5      # 저항성이면 더 분비 (보상)
         basal = 0.35 * resist_comp * (1 + 0.15 * (self.leptin / 8 - 1)) * float(np.clip(G / 5.0, 0.3, 1.2)) ** 2   # 혈당이 내려가면 기저 분비도 ↓ (단식 3–5 µU/mL)
-        second = 1.6 * max(0.0, G - 5.0) / 2.5 * resist_comp
+        second = INS_2ND * max(0.0, G - 5.0) / 2.5 * resist_comp
         incr_fn = float(np.clip(0.4 + 0.6 * bl.beta_cell, 0.3, 1.0))   # 제2형: 인크레틴 효과 감소
-        sec = (basal + second * (1 + 1.3 * self.incretin * incr_fn) + 0.7 * self.first_phase * bl.beta_cell
+        sec = (basal + second * (1 + 1.3 * self.incretin * incr_fn) + INS_1ST * self.first_phase * bl.beta_cell
                + 0.3 * digest * P - 1.0 * np.clip(se - 0.25, 0, 0.75))
+        # 운동: 섬으로 가는 교감신경(α-아드레날린)이 강도에 비례해 분비를 누름 — 중강도(60 % VO2max) 30–60 분에 인슐린 −30~50 %.
+        # 위 교감 항(se > 0.25 부터)만으로는 60 % 에서 거의 0 이라 운동 중 인슐린이 오히려 올랐음 (9.8 → 13.2 µU/mL)
+        sec *= 1.0 - INS_EX_SUPP * float(np.clip(getattr(self.h, "demand", 0.0), 0.0, 1.0))
         return float(max(sec, 0.0))
 
     def glucagon_target(self, G, hypo, ex, insulin):

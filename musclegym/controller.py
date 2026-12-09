@@ -47,7 +47,7 @@ class MuscleController:
                 dof1=int(m.jnt_dofadr[j1]), q1=int(m.jnt_qposadr[j1]),
                 dof2=int(m.jnt_dofadr[j2]) if j2 >= 0 else -1,
                 q2=int(m.jnt_qposadr[j2]) if j2 >= 0 else -1,
-                c=m.eq_data[e, :5].copy()))
+                c=m.eq_data[e, :5]))              # 모델 값을 그대로 봄 (체형이 무릎 결합 병진 계수를 바꾸면 계획도 따라감)
             dep_dofs.add(int(m.jnt_dofadr[j1]))
         self.dep_dofs = np.array(sorted(dep_dofs), dtype=int)
         self.ind = np.array([i for i in range(nv) if i not in dep_dofs])  # 독립 dof (루트 0..5 포함)

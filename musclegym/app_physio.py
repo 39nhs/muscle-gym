@@ -544,6 +544,11 @@ class PhysioTabs:
             self.v_usepol.set(False)
             return
         net = MLP.load(path)
+        if net.W[-1].shape[1] != len(w.ctrl.mus) or net.W[0].shape[0] != len(observe(w)):
+            # 근육 목록이 바뀐 뒤(예: 견갑흉곽 근육 6개 추가 전 416개) 학습한 정책은 입출력 크기가 맞지 않음
+            w.log(f"정책 크기가 지금 모델과 다름 (근육 {net.W[-1].shape[1]} vs {len(w.ctrl.mus)}) — 다시 학습하세요")
+            self.v_usepol.set(False)
+            return
         w.policy = lambda ww: net.forward(observe(ww)[None])[0]
         w.log(f"근육 정책 사용 ({net.n_params()/1e6:.2f} M 파라미터)")
 

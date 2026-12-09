@@ -196,6 +196,93 @@ def align_biceps_length(m):
             m.actuator_lengthrange[a] += d.ten_length[t] - d.ten_length[r]
 
 
+# 견갑흉곽 근육 (원본 팔 모델에 없음): 어깨뼈 상방 회전근. 어깨뼈는 견봉쇄골 관절이 shoulder_elv 에 선형으로 묶여
+# (견갑상완 리듬) 움직이므로, 몸통→어깨뼈 근육의 힘은 결합 구속을 거쳐 팔 거상 토크가 됨 (실제로 거상의 ~1/3 을 맡는 몫).
+# 기시·정지점: 선 자세 해부 위치를 몸 좌표로 옮긴 값 (오른쪽, 왼쪽은 거울).
+#   전거근 하부: 5–8 갈비뼈 옆면 → 어깨뼈 아래각 앞면 (아래각을 앞·바깥으로 → 상방 회전)
+#   승모근 상부: 목덜미 인대(C4–C7 높이) → 견봉·쇄골 바깥끝 (견봉을 안쪽 위로)
+#   승모근 하부: T8–T12 가시돌기 → 어깨뼈 가시 뿌리 (가시 뿌리를 아래·안으로)
+# 최대 힘: PCSA 문헌 범위 (전거근 전체 ~10–15 cm², 승모근 상부 ~5–8, 하부 ~4–6; Garner & Pandy 2001, Ward 2006 계열) ×
+# 근육 고유 장력 — 값은 README '견갑흉곽 근육' 의 근력 보정으로 정함 (SCAP_F0)
+SCAP_MUSCLES = {
+    "SERRlo": ("torso", (0.014, 0.2433, 0.145), "scapula", (-0.0981, -0.1051, -0.0704)),
+    "TRAPup": ("cervical_spine", (-0.0297, 0.1083, 0.015), "scapula", (-0.0112, 0.0133, -0.0002)),
+    "TRAPlo": ("torso", (-0.101, 0.1933, 0.0), "scapula", (-0.079, -0.0208, -0.0666)),
+}
+SCAP_F0 = {"SERRlo": 700.0, "TRAPup": 450.0, "TRAPlo": 350.0}
+# 근섬유 작동 범위 (팔을 내렸을 때 1.15 L0 ~ 머리 위 0.8 L0): 기본 0.75–1.05 면 머리 위에서 0.75 L0 (힘-길이 ~0.5)로 떨어져
+# 상방 회전근이 정작 머리 위에서 힘을 못 냄. 승모근·전거근은 근섬유가 길어(10–20 cm) 넓은 범위에서 힘을 냄
+SCAP_RANGE = (0.8, 1.15)
+_ACT_PROPS = ("dyntype", "gaintype", "biastype", "dynprm", "gainprm", "biasprm", "ctrllimited", "ctrlrange",
+              "actlimited", "actrange", "forcelimited", "forcerange", "actdim", "actearly", "group")
+
+
+def add_scapular_muscles(spec):
+    tmpl = spec.actuator("DELT2")
+    props = {k: getattr(tmpl, k) for k in _ACT_PROPS if hasattr(tmpl, k)}
+    props = {k: (np.array(x) if not isinstance(x, (int, float, str, bool)) and hasattr(x, "__len__") else x) for k, x in props.items()}
+    ttmpl = spec.tendon("DELT2_tendon")
+    for side in ("r", "l"):
+        sgn = 1.0 if side == "r" else -1.0
+        sfx = "" if side == "r" else "_l"
+        for mn, (ob, op, ib, ip) in SCAP_MUSCLES.items():
+            sites = []
+            for b, p, tag in ((ob, op, "O"), (ib, ip, "I")):
+                body = spec.body(f"{b}_{side}" if b == "scapula" else b)
+                st = body.add_site()
+                st.name = f"{mn}_{tag}_{side}"
+                st.pos = [p[0], p[1], sgn * p[2]]          # 몸·어깨뼈 좌표의 z 가 좌우 (왼쪽은 거울)
+                st.group = 5
+                sites.append(st.name)
+            t = spec.add_tendon()
+            t.name = f"{mn}_tendon{sfx}"
+            t.width = ttmpl.width
+            t.rgba = ttmpl.rgba
+            for sn in sites:
+                t.wrap_site(sn)
+            a = spec.add_actuator()
+            a.name = f"{mn}{sfx}"
+            for k, x in props.items():
+                setattr(a, k, x)
+            a.trntype = mujoco.mjtTrn.mjTRN_TENDON
+            a.target = t.name
+            a.lengthrange = [0.1, 0.2]                        # 임시 (0 이면 컴파일러가 시뮬레이션으로 계산 → scapular_lengthrange 가 덮어씀)
+            g = np.array(a.gainprm, float); g[2] = SCAP_F0[mn]; g[0:2] = SCAP_RANGE; a.gainprm = g
+            b_ = np.array(a.biasprm, float); b_[2] = SCAP_F0[mn]; a.biasprm = b_
+
+
+def scapular_lengthrange(m):
+    """새 근육의 길이 범위: 어깨 거상 0–180° × 면각 −30–120° 에서 잰 최소·최대 MTU 길이 (MuJoCo 근육은 이 범위가 근섬유
+    0.75–1.05 L0 가 되도록 L0 를 정함 → 팔을 내리면 길고, 머리 위에서 짧음). 결합 관절은 다항식으로 맞춤."""
+    d = mujoco.MjData(m)
+    eqs = [(m.jnt_qposadr[m.eq_obj1id[e]], m.jnt_qposadr[m.eq_obj2id[e]], m.eq_data[e, :5].copy())
+           for e in range(m.neq) if m.eq_type[e] == mujoco.mjtEq.mjEQ_JOINT and m.eq_obj2id[e] >= 0]
+    ids = {}
+    for side, sfx in (("r", ""), ("l", "_l")):
+        for mn in SCAP_MUSCLES:
+            a = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, f"{mn}{sfx}")
+            if a >= 0:
+                ids[a] = side
+    if not ids:
+        return
+    L = {a: [] for a in ids}
+    for side in ("r", "l"):
+        je = m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"shoulder_elv_{side}")]
+        ja = m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"elv_angle_{side}")]
+        for el in np.radians(np.arange(0, 181, 10)):
+            for an in np.radians((-30, 0, 45, 90, 120)):
+                q = m.qpos0.copy(); q[je] = el; q[ja] = an
+                for q1, q2, c in eqs:
+                    x = q[q2]; q[q1] = c[0] + c[1] * x + c[2] * x ** 2 + c[3] * x ** 3 + c[4] * x ** 4
+                d.qpos[:] = q
+                mujoco.mj_fwdPosition(m, d)
+                for a, sd in ids.items():
+                    if sd == side:
+                        L[a].append(d.actuator_length[a])
+    for a, ls in L.items():
+        m.actuator_lengthrange[a] = [min(ls), max(ls)]
+
+
 def build() -> GameModel:
     import myo_sim
 
@@ -203,6 +290,7 @@ def build() -> GameModel:
         warnings.simplefilter("ignore")
         spec = myo_sim.load_spec("myofullbody")
     fix_biceps_radius_wrap(spec)
+    add_scapular_muscles(spec)
 
     # 시각 품질 / 오프스크린 버퍼
     spec.visual.global_.offwidth = 1280
@@ -318,6 +406,7 @@ def build() -> GameModel:
         m = spec.compile()
     fix_coupled_dofs(m)
     align_biceps_length(m)
+    scapular_lengthrange(m)
     d = mujoco.MjData(m)
     gm = GameModel(m=m, d=d)
     for name, bname in SUPPORTS.items():

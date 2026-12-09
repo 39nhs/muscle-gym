@@ -144,7 +144,7 @@ class Lab:
                     self.rows.append(dict(t=round(t, 2), seg=si, power=delivered, demand=Pw, mech=delivered * 0.23, hr=h.hr, sys=c["sys"], dia=c["dia"],
                                           map=c["MAP"], sv=c["SV"], co=c["CO"], vo2=en.ox / 20.9 * 60 / 1000 + 0.25, vco2=h.vco2 / 1000,
                                           ve=bl.VE, sao2=bl.SaO2 * 100, pao2=bl.PaO2, paco2=bl.PaCO2, ph=bl.ph(), lac=bl.lactate,
-                                          mph=en.muscle_ph(), pcr=en.pcr * 100, glu=ans.G, brainq=float(h.circ.bed_flow[0] * 60),
+                                          mph=en.muscle_ph(), pcr=en.pcr * 100, glu=ans.G, ins=25 * ans.insulin, brainq=float(h.circ.bed_flow[0] * 60),
                                           brain=bl.brain_o2, vision=bl.vision, conscious=int(bl.conscious), gz=h.Gz, tcore=h.T_core,
                                           S=ans.S, P=ans.P, ox=en.ox, glyc=en.glyc_W, pcrW=en.pcr_W))
                     nxt += rec_every

@@ -51,6 +51,11 @@ def _dist_to_hull(p: np.ndarray, pts: np.ndarray) -> float:
     return min(seg(hull[i], hull[(i + 1) % len(hull)]) for i in range(len(hull)))
 
 
+HIP_PASSIVE_A, HIP_PASSIVE_B = 13.5, 2.0   # 고관절 깊은 굴곡 끝범위 수동 모멘트 (_apply_hip_passive)
+GRIP_LOCK_K = 100.0   # 봉이 전완 회전을 붙잡는 회전 강성 Nm/rad (근육 회전 모멘트 ~5 Nm → ~3°)
+GRIP_I0 = 0.003    # 전완+손의 회내·회외 축 회전 관성 kg·m² (대략; 회전 반력 임계 감쇠 계산용)
+
+
 class World:
     def __init__(self):
         self.gm = build()
@@ -147,6 +152,7 @@ class World:
         self.task_space = True         # 무게중심 높이 과제 공간 추종 (두 발 반복 운동)
         self.foot_cop = True           # 발 반력을 발바닥 모서리 점 힘으로 (압력중심이 발바닥 안)
         self.seat_cop = False          # 안장·의자도 좌골 네 점 힘으로 (실험)
+        self.bench_cop = True          # 벤치(등·엉덩이) 지지를 밀기만 하는 네 점 힘으로
         self.task_joints = ("knee_angle",)
         # 스쿼트 계열만: 데드리프트(힙힌지)는 무릎으로 높이를 맞추면 오히려 1RM 80 → 70 kg
         self.task_acts = ("squat", "back_squat", "front_squat", "goblet_squat")
@@ -158,6 +164,9 @@ class World:
         # 제어기는 외력 항(qfrc_applied)을 계획에 넣으므로 근육 계획도 이 수동 모멘트를 앎
         self.spine_passive = True
         self._sp_val = 0.0
+        self._gl_val = np.zeros(2)
+        self._hp_val = np.zeros(2)
+        self.grip_lock = None
         # 탄성 힘줄 (tendon.py): 근섬유 길이를 상태로 적분. 4단계 실험
         self.tendon_elastic = False
         self.tendon = None
@@ -236,6 +245,7 @@ class World:
         self.equipment.apply(self, act)                 # 바벨·덤벨·케틀벨 질량을 몸에 배치
         self.body.apply_mass(self.phys.growth)
         self._grip_eq_t = 0.0
+        self._grip_bar_t = {}
         tech = self.technique.get(act.key) if self.technique else None
         self.period_scale = 1.0
         self.tech_fit_err = 0.0
@@ -272,6 +282,7 @@ class World:
 
         mujoco.mj_resetData(m, d)
         self._sp_val = 0.0                                  # qfrc_applied 가 0 으로 지워짐 → 누적 외력 기록도 0
+        self._hp_val = np.zeros(2)
         if self.tendon is not None:
             if self.tendon.qcorr is not None:
                 self.tendon.qcorr[:] = 0.0
@@ -381,6 +392,18 @@ class World:
                     ff[m.jnt_dofadr[self.jid[n + "_" + s]]] = 1.0
             self.ctrl.ff_dof = ff
             self.ctrl.two_stage = False      # 자전거: 다리 추종은 중요하지 않음 → 1단계에 대사 비용을 섞어 '덜 추종하고 덜 힘쓰는' 해 허용
+        # 두 손이 같은 봉·손잡이를 쥐면 전완 회전은 봉이 붙잡음 (봉을 휘거나 손에서 미끄러져야 돎) → 회전 반력 (외력 항, 계획도 앎).
+        # 기구는 손에 붙은 점 질량이라 이게 없으면 손목 굽힘근·이두의 회전 모멘트(1–5 Nm)에 전완이 수십 도 돌아감
+        # (오버핸드 벤치 −64..59°, 오버헤드 프레스 −94..77°). 봉의 회전 관성(armature)만 더하는 방식은 버티지 못하고 계속 흘러갔고,
+        # 관성 × 추종 게인 때문에 회내근이 80 % 로 켜졌음. 덤벨은 한 손 기구라 붙잡지 않음
+        self._gl_val = np.zeros(2)
+        kind = getattr(act, "equip", "")
+        self.grip_lock = None
+        if kind in ("back", "front", "hands", "cable"):
+            dofs = np.array([m.jnt_dofadr[self.jid[n]] for n in ("pro_sup_r", "pro_sup_l")])
+            adrs = np.array([m.jnt_qposadr[self.jid[n]] for n in ("pro_sup_r", "pro_sup_l")])
+            k = GRIP_LOCK_K
+            self.grip_lock = dict(dof=dofs, adr=adrs, k=k, c=2 * np.sqrt(k * GRIP_I0))
         self.ctrl.kd[:] = 2 * self.damping * np.sqrt(self.ctrl.kp)
         self._kp_start = self.ctrl.kp.copy()
         self.ctrl.a[:] = 0
@@ -425,6 +448,8 @@ class World:
         if self.policy is None and self.ctrl.enabled:
             self.ctrl.amax = self.phys.amax() * self.effort
             self._apply_spine_passive(d)                  # 첫 계획부터 수동 요추 모멘트 포함
+            self._apply_grip_lock(d)
+            self._apply_hip_passive(d)
             cab = self.equipment.cable is not None
             for _ in range(3):
                 if cab:
@@ -445,6 +470,35 @@ class World:
         val = self.sp_A * (np.exp(self.sp_B * ex) - 1.0) if (self.spine_passive and ex > 0) else 0.0
         d.qfrc_applied[self._sp_dof] += val - self._sp_val          # 다른 외력(탄성 힘줄 보정)과 같이 쓰므로 직전 값만 바꿈
         self._sp_val = val
+
+    def _apply_hip_passive(self, d):
+        """고관절 깊은 굴곡 끝범위 수동 신전 모멘트 (관절낭·둔근 결합조직; qfrc_applied, 제어기도 앎).
+        근육 수동 장력만으로는 무릎을 굽힌 고관절 굴곡 90 → 120° 에서 10.8 → 2.8 Nm 로 오히려 줄었음.
+        Silder 2007 (J Biomech, 20명 평균 수동 모멘트 모델: 고관절 신전 구조 e^{2.0(θ−27.3°)} + 햄스트링 항) 은
+        무릎 90° 에서 110° ~20 Nm, 120° ~31 Nm → 90° 넘는 굴곡에 A·(e^{B(θ−90°)} − 1), A 13.5 Nm, B 2.0 /rad (110° 13.6, 120° 25 Nm 추가)"""
+        if not hasattr(self, "_hp"):
+            self._hp = (np.array([self.m.jnt_qposadr[self.jid[n]] for n in ("hip_flexion_r", "hip_flexion_l")]),
+                        np.array([self.m.jnt_dofadr[self.jid[n]] for n in ("hip_flexion_r", "hip_flexion_l")]))
+            self._hp_val = np.zeros(2)
+        adr, dof = self._hp
+        ex = d.qpos[adr] - np.radians(90.0)
+        val = np.where(ex > 0, -HIP_PASSIVE_A * (np.exp(HIP_PASSIVE_B * ex) - 1.0), 0.0) if self.spine_passive else np.zeros(2)
+        d.qfrc_applied[dof] += val - self._hp_val
+        self._hp_val = val
+
+    def _apply_grip_lock(self, d):
+        """두 손으로 쥔 봉이 전완 회전을 붙잡는 반력 (qfrc_applied, 회전 스프링·감쇠). 기준 각도 = 키프레임 목표 (그 그립으로 봉을 쥠).
+        기구를 놓치면 사라짐."""
+        gl = getattr(self, "grip_lock", None)
+        val = np.zeros(2)
+        if gl is not None and not self.equipment.dropped:
+            err = d.qpos[gl["adr"]] - self.ctrl.q_target[gl["adr"]]
+            val = -gl["k"] * err - gl["c"] * d.qvel[gl["dof"]]
+        if gl is not None or self._gl_val.any():
+            dof = gl["dof"] if gl is not None else self._gl_dof
+            d.qfrc_applied[dof] += val - self._gl_val
+            self._gl_dof = dof
+        self._gl_val = val
 
     # ------------------------------------------------------------------
     def _build_props(self):
@@ -756,7 +810,16 @@ class World:
                     lat = np.array([0.0, 0.0, 0.04])
                     heel = np.array([-0.02, -0.03, 0.0])
                     self.ctrl.foot_corners[b] = [heel + lat, heel - lat, toe + lat * 1.2, toe - lat * 1.2]
-            if self.seat_cop and "seat" in self.active_supports:
+            if self.bench_cop and getattr(self, "act", None) is not None and self.act.prop == "bench":
+                # 벤치에 누움: 등(몸통)·엉덩이(골반 뒷면)가 벤치를 밀기만 (몸통·골반 좌표: x 앞, y 위, z 옆).
+                # 6 축 용접이면 계획이 벤치를 '당겨' 몸을 붙들고 비트는 힘을 씀 (실제로는 마찰 안에서 미는 힘뿐)
+                for s, pts in (("back", [np.array([-0.09, y_, z_]) for y_ in (0.05, 0.30) for z_ in (-0.08, 0.08)]),
+                               ("seat", [np.array([-0.10, y_, z_]) for y_ in (-0.10, 0.0) for z_ in (-0.08, 0.08)])):
+                    if s in self.active_supports:
+                        b = self.gm.support_body[s]
+                        self.ctrl.unilateral.add(b)
+                        self.ctrl.foot_corners[b] = pts
+            elif self.seat_cop and "seat" in self.active_supports:
                 # 안장·의자: 좌골결절 근처 네 점이 밀기만 (골반 좌표: x 앞, y 위, z 옆) — 6 축 용접이면 계획이 안장을 당기고 비트는 힘을 씀
                 b = self.gm.support_body["seat"]
                 self.ctrl.unilateral.add(b)
@@ -796,6 +859,8 @@ class World:
             self.sup_force_vec[s] = f.copy()
             # 발이 바닥을 '당기는지'는 용접 힘 + 같은 발의 바닥 접촉 힘(항상 미는 방향) 합으로 판정
             # (발바닥 접촉이 체중 일부를 받으면 용접 힘만 보면 음수로 보여도 실제로는 밀고 있음)
+            if s in ("back", "seat") and self.bench_cop and self.act.prop == "bench" and f[2] < -0.05 * self.gm.total_mass * 9.81:
+                self.unphys_pull += self.m.opt.timestep * self.ctrl_every   # 몸이 벤치를 끌어당김 (불가능)
             if s.startswith("foot") and f[2] + self._foot_contact_up(s) < -0.05 * self.gm.total_mass * 9.81:
                 self.unphys_pull += self.m.opt.timestep * self.ctrl_every   # 발이 바닥을 끌어당김 (불가능)
             tq = d.efc_force[rows[3:6]] if len(rows) >= 6 else np.zeros(3)
@@ -1007,7 +1072,11 @@ class World:
                 continue
             if self.act.prop not in ("bar", "rings", "pole"):
                 continue
-            if self.grip_load[s] > self.grip_cap.get(s, 1e9):
+            # 봉·링: 한계를 0.3 초 넘게 넘어야 놓침 (손이 미끄러지는 데 시간이 걸림; 덤벨·케이블과 같은 기준).
+            # 예전엔 순간값으로 판정해, 당기기 시작할 때 구속 반력이 한 틱 튀는 것(평균 ~500 N, 한계 ~1000 N)만으로 '악력 실패'가 났음
+            over = self.grip_load[s] > self.grip_cap.get(s, 1e9)
+            self._grip_bar_t[s] = self._grip_bar_t.get(s, 0.0) + dt if over else 0.0
+            if self._grip_bar_t[s] > 0.3:
                 self.d.eq_active[self.sup_eq[s]] = 0
                 self.active_supports.remove(s)
                 self._sync_supports()
@@ -1146,6 +1215,8 @@ class World:
             if self.equipment.floor_z is not None:
                 self.equipment.floor_apply(self)
             self._apply_spine_passive(d)
+            self._apply_grip_lock(d)
+            self._apply_hip_passive(d)
             if self.tendon_elastic:
                 if self.tendon is None:
                     from .tendon import ElasticTendon

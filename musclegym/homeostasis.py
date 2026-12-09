@@ -75,6 +75,9 @@ def _empty_gi():
     return dict(food=0.0, kcal=0.0, water=0.0, protein=0.0, carb=0.0, fat=0.0)
 
 
+GE_BASE, GE_K, GE_MAX = 60.0, 0.8, 500.0   # 위 배출 kcal/h = min(기본 + 비율 × 위 내용 kcal, 상한) (아래 _gut_step)
+
+
 class Homeostasis:
     def __init__(self, body, phys):
         self.body = body
@@ -349,7 +352,10 @@ class Homeostasis:
         fat_frac = 9 * st["fat"] / max(kc, 1.0)
         fiber = sum(b["fiber"] for b in self.st_bol.values())
         # 위 배출 ~2–4 kcal/min (Hunt & Stubbs 1975, Brener 1983), 고형식 반배출 60–120분 (Abell 2008), 지방·섬유가 늦춤
-        rate = min(120 + 0.4 * kc, 300.0) * mot / (1 + 0.4 * fat_frac + 0.02 * fiber)    # 큰 식사 초기 ~5 kcal/분, 평균 2–3
+        # 내용물에 비례하는 꼴(1차 + 상수): 큰 식사는 처음 ~6–7 kcal/분 → 줄수록 느려짐. 예전 0차형(시간당 ~220 kcal 일정)은
+        # 700 kcal 식사의 포도당 흡수가 100분 뒤 21 g/h 정점 → 식후 혈당 정점 5.6 (2시간 뒤)으로 낮고 늦었음
+        # (사람: 30–60분에 6.5–7.5, Dalla Man 2007 식사 모델도 초기 빠른 위 배출). 700 kcal 반배출 ~50–60분
+        rate = min(GE_BASE + GE_K * kc, GE_MAX) * mot / (1 + 0.4 * fat_frac + 0.02 * fiber)
         frac_s = min(1.0, rate * dt_h / kc) if kc > 1e-6 else 1 - np.exp(-dt_h / 0.5)
         frac_liq = 1 - np.exp(-dt_h * (0.3 + 0.7 * mot) / 0.3)
         eth = 0.0

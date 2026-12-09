@@ -62,6 +62,15 @@ def _vent(t, Tp, Tr):
     return 0.0
 
 
+# 최대 운동 1회 박출 보정 (점증 부하 검사): 둘 다 없으면 190 bpm 에서 확장기말 부피 ~120 ml (안정과 같음) → 1회 박출 ~88 ml,
+# VO2peak 33 ml/kg/분 (설정 40). 사람은 운동 중 확장기말 부피 140–160, 1회 박출 110–130 ml.
+#  - 이완 촉진(LUSITROPY): 수축·이완 시간 × contract^−0.4 (교감 최대 contract ~2.2 → ×0.73) — 확장기 충만 시간 0.06 → ~0.1 s
+#  - 교감 정맥 수축 ×2.5 (내장 0.6 → 0.8 상한, 다리·팔 0.10 → 0.25): 내장·피부·근육 정맥 혈액을 중심 순환으로 동원
+#  → 최대 1회 박출 ~108 ml, 확장기말 ~147 ml, VO2peak ~38 ml/kg/분, 평균 혈압 ~99. 안정 값은 그대로 (교감 낮음)
+VENO_GAIN = 2.5   # 교감 정맥 수축(무부하 부피 감소) 배율 (regulate)
+LUSITROPY = 0.4   # 수축력 신호(contract)에 따른 수축·이완 시간 단축 지수 (_act)
+
+
 class Circulation:
     def __init__(self, blood_ml: float = 5200.0):
         self.dt = 0.0005
@@ -190,7 +199,10 @@ class Circulation:
     # ------------------------------------------------------------------ 한 스텝
     def _act(self):
         RR = self.RR
-        ev = _vent(self.t_beat, 0.3 * RR ** 0.5, 0.15 * RR ** 0.5)
+        # 교감·아드레날린은 수축을 빠르게, 이완도 빠르게 함 (β1: 칼슘 재흡수↑, 이완 촉진). 심박만으로 줄이면 190 bpm 에서
+        # 수축+이완이 주기의 80 % (확장기 충만 0.06 s) → 확장기말 부피가 안정 때(~120 ml)에서 못 늘어 1회 박출 ~88 ml
+        f = float(self.contract) ** -LUSITROPY
+        ev = _vent(self.t_beat, 0.3 * RR ** 0.5 * f, 0.15 * RR ** 0.5 * f)
         PR, Ta = 0.16 * RR ** 0.3, 0.18 * RR ** 0.6
         ta = (self.t_beat - (RR - PR)) % RR
         ea = _rc(ta, Ta)
@@ -353,7 +365,7 @@ class Circulation:
         # 교감 혈관 수축: 최대 시 말초저항 2~3배 (피부·내장·신장 강하게, 근육은 중간)
         symp = 1 + 1.1 * max(nor - 0.2, -0.1)
         # 교감 정맥 수축: 내장·피부·다리 정맥의 무부하 부피↓ → 혈액을 심장 쪽으로 동원
-        vc = np.array([0.0, 0.0, 0.10, 0.10, 0.05, 0.60, 0.05, 0.30]) * float(np.clip(nor - 0.2, -0.2, 0.8))
+        vc = np.minimum(np.array([0.0, 0.0, 0.10, 0.10, 0.05, 0.60, 0.05, 0.30]) * VENO_GAIN, 0.8) * float(np.clip(nor - 0.2, -0.2, 0.8))
         self.V0[B0:] = self.V0_base[B0:] * (1 - vc)
         R = self.Ra0.copy()
         self.Rv_eff = self.Rv.copy()

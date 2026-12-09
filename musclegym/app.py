@@ -725,6 +725,7 @@ class App(PhysioTabs):
         with self.viewer.lock():
             self.w.body.set_genome(Genome.from_dict(g), reset_fat="fat_frac" in upd)
             self.w.phys.apply()
+            self._refresh_meshes()
             if "lesions" in prof:
                 from . import lesion
                 lesion.clear(self.w.phys)
@@ -746,9 +747,19 @@ class App(PhysioTabs):
             else:
                 self.w.body.set_genome(g, reset_fat=False)
                 self.w.phys.apply()
+                self._refresh_meshes()
             self.w.start(self.w.act.key)
         self.w.log(f"체질 적용: {g.name} (시드 {g.seed})" + (" — 새 캐릭터" if new else ""))
         self._fill_activities()
+
+    def _refresh_meshes(self):
+        """체형으로 늘린 뼈 메시를 화면(뷰어 GPU 버퍼)에 다시 올림."""
+        v = getattr(self, "viewer", None)
+        for mid in getattr(self.w.body, "mesh_dirty", ()):
+            try:
+                v.update_mesh(int(mid))
+            except Exception:
+                break
 
     # ---- 시각화 디버그 탭
     def _tab_vis(self, nb):

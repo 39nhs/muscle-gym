@@ -42,7 +42,16 @@ LES_TAU_WK = 10.0  # 위축 시간상수 (주): 6 주 −20 %, 24 주 −45 % (�
 
 
 ABS_GAIN = 1.8    # 몸통 굴곡근 보정 (아래 설명). 1.6 은 푸시업 2회째에 엉덩이가 처짐
-ELEV_PROXY = 2.0   # 견갑흉곽 근육(승모근·전거근) 대리 배율 — Physiology.__init__ 설명 참고
+# 다리 근력 보정: 원본(Rajagopal 계열) 최대 등척성 토크가 무릎 신전 420·굴곡 222·발목 저측굴곡 350 Nm 로 문헌(비훈련 남성
+# 무릎 신전 230–300 Knapik 1983, 굴곡 120–160, 저측굴곡 ~140–200)의 1.4–2.5 배 → 대퇴사두 ×0.72 (~300), 햄스트링 ×0.75 (~165),
+# 종아리 ×0.55 (~190). 신경 활성 0.85 는 따로 곱해짐. 동작: 백스쿼트 30 kg·데드리프트·프론트 스쿼트·맨몸 스쿼트 그대로,
+# 백스쿼트 50 kg 는 보정 전에도 1 회 뒤 무너지던 한계 근처 무게
+LEG_GAIN = {"quads": 0.72, "hams": 0.75, "calves": 0.55}
+# 전·측면 삼각근·극상근 배율. 예전엔 견갑흉곽 근육이 아예 없어 ×2.0 으로 대신했음. 지금은 승모근 상·하부·전거근 하부를
+# 직접 넣고(model.add_scapular_muscles) ×1.5 만 남김: 이 모델의 어깨뼈는 팔 거상에 고정 비율로 묶여 있어
+# 으쓱(거상)·내밀기를 따로 못 하고, 중부 승모근·능형근·견갑거근이 없음. ×1.0 이면 90° 굴곡 66 Nm 로 문헌(60–80) 안이지만
+# 오버헤드 프레스 15 kg 도 머리 위를 못 지남 (비훈련 남성 1RM 35–45 kg) → ×1.5: 90° ~80 Nm, 프레스 20 kg 3 회
+ELEV_PROXY = 1.5
 
 
 WORK_COST = 2.5     # 양의 근육 일 1 W 당 추가 대사 W (일 + 단축열, 유산소 회복 포함)
@@ -87,7 +96,8 @@ class Physiology:
         tri = np.asarray(anatomy.group_of) == anatomy.keys.index("triceps")
         self.F0_gain[tri] *= 1.5
         self.F0_bias[tri] *= 1.5
-        # 어깨 거상 보정: 이 팔 모델에는 견갑흉곽 근육(승모근·전거근)이 없어 거상을 삼각근·극상근만 담당.
+        # 어깨 거상 보정 (예전): 원본 팔 모델에는 견갑흉곽 근육(승모근·전거근)이 없어 거상을 삼각근·극상근만 담당.
+        # 지금은 그 근육들을 직접 추가해 ELEV_PROXY = 1 (아래는 예전 사정).
         # 실제로는 견갑상완 리듬(2:1)으로 거상의 ~1/3 을 견갑골 상방회전이 맡아 머리 위 근력이 훨씬 큼
         # (모델 90° 굴곡 ~48 Nm, 135° ~30 Nm → 빈 바 20 kg 오버헤드 프레스도 이마 높이에서 멈춤) → 전·측면 삼각근, 극상근 ×2.0
         # (×1.5 는 여전히 이마 높이에서 정지, ×2.0 에서 빈 바가 올라감 — 비훈련 남성 프레스 1RM 35–45 kg 보다는 아직 약함)
@@ -103,6 +113,9 @@ class Physiology:
         absm = np.isin(np.asarray(anatomy.group_of), [anatomy.keys.index(k) for k in ("abs", "oblique")])
         self.F0_gain[absm] *= ABS_GAIN
         self.F0_bias[absm] *= ABS_GAIN
+        for gk, gmul in LEG_GAIN.items():            # 능동 근력만 (수동 장력 = 결합조직·힘줄은 그대로: 줄이면 발목 배측굴곡 수동 저항이 문헌의 1/3)
+            sel = np.asarray(anatomy.group_of) == anatomy.keys.index(gk)
+            self.F0_gain[sel] *= gmul
         self.width0 = m.tendon_width[anatomy.tendon].copy()
         prm = m.actuator_gainprm[mus_idx]
         self.L0 = (m.actuator_lengthrange[mus_idx, 1] - m.actuator_lengthrange[mus_idx, 0]) / np.maximum(1e-9, prm[:, 1] - prm[:, 0])
@@ -524,8 +537,25 @@ class Physiology:
                 data = json.load(f)
         except (OSError, json.JSONDecodeError):
             return False
-        if data.get("version") != SAVE_VERSION or data.get("names") != self.anat.names:
+        if data.get("version") != SAVE_VERSION:
             return False
+        old_names = data.get("names") or []
+        remap = None
+        if old_names != self.anat.names:
+            # 근육 목록이 바뀐 저장 (예: 견갑흉곽 근육 6개 추가 전 416개): 이름이 같은 근육 값만 옮기고 새 근육은 기본값
+            pos = {n: i for i, n in enumerate(old_names)}
+            remap = [(i, pos[n]) for i, n in enumerate(self.anat.names) if n in pos]
+            if len(remap) < 0.9 * len(self.anat.names):
+                return False
+
+        def per_muscle(cur, v, dtype=float):
+            v = np.array(v, dtype=dtype)
+            if remap is None or v.ndim == 0 or len(v) != len(old_names):
+                return v
+            out = np.array(cur, dtype=dtype).copy()
+            for i, j in remap:
+                out[i] = v[j]
+            return out
         from .body import Genome
         self.body.set_genome(Genome.from_dict(data["genome"]), reset_fat=False)
         self.body.fat_kg = float(data["fat_kg"])
@@ -535,11 +565,11 @@ class Physiology:
         self.body.jiggle = float(data.get("jiggle", self.body.jiggle))
         self.h.from_dict(data.get("homeostasis", {}))
         for k, v in data["arrays"].items():
-            setattr(self, k, np.array(v, dtype=float))
+            setattr(self, k, per_muscle(getattr(self, k, np.zeros(len(self.anat.names))), v))
         les = data.get("lesion")
         if les:
-            self.lesion_kind = np.array(les["kind"], dtype=int)
-            self.lesion_fib = np.array(les["fib"], dtype=float)
+            self.lesion_kind = per_muscle(getattr(self, "lesion_kind", np.zeros(len(self.anat.names), int)), les["kind"], int)
+            self.lesion_fib = per_muscle(getattr(self, "lesion_fib", np.ones(len(self.anat.names))), les["fib"])
             self.lesion_desc = list(les.get("desc", []))
         if "fat_fast" not in data["arrays"]:          # 예전 저장: 2상 피로가 없으면 합계를 빠른 70 %·느린 30 % 로 나눔 (안 하면 첫 갱신에서 피로가 0 으로 지워짐)
             self.fat_fast, self.fat_slow = 0.7 * self.fatigue, 0.3 * self.fatigue

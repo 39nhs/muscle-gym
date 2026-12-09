@@ -73,6 +73,11 @@ PORTION_G = {"쌀밥": 210, "현미밥": 210, "식빵": 60, "라면 (조리)": 5
 NUTRIENTS = ("carb", "fructose", "fiber", "protein", "fat", "satfat", "na", "k", "iron", "purine", "ethanol", "caffeine")
 
 
+# 고형식 탄수 흡수 τ 배율: 표의 τ 는 GI 순서를 담은 값. 위 배출(homeostasis._gut_step)이 이미 고형식의 지연을 맡으므로
+# 장에서의 소화·흡수 τ 는 절반 (흰쌀 0.6 → 0.3 h). 안 그러면 일반식 식후 혈당 정점이 5.6–5.9 로 낮고 1.5–2 시간 뒤로 늦음
+SOLID_CARB_TAU = 0.5
+
+
 def bolus(food: str, grams: float) -> dict:
     """음식 덩어리 하나 (위·장에서 따로 추적, 성분별 흡수 속도·흡수율 유지)."""
     f = FOODS[food]
@@ -82,7 +87,7 @@ def bolus(food: str, grams: float) -> dict:
     solids = max(0.0, grams / 1000 - water)
     liquid = bool(f["liquid"])
     b.update(name=food, solids=solids, water=water, liquid=liquid,
-             carb_tau=f["carb_tau"], prot_dig=f["prot_dig"], prot_tau=f["prot_tau"], fat_avail=f["fat_avail"],
+             carb_tau=f["carb_tau"] * (1.0 if liquid else SOLID_CARB_TAU), prot_dig=f["prot_dig"], prot_tau=f["prot_tau"], fat_avail=f["fat_avail"],
              iron_avail=0.25 if f["heme"] else 0.08, diaas=f["diaas"])   # 헴철 15–35%, 비헴철 2–20% (Hurrell & Egli 2010)
     return b
 

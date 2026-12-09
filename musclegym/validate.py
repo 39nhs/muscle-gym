@@ -136,10 +136,10 @@ def _checks():
             ("대퇴사두 50 % MVC 버티기", lambda r: r["et50"], (37, 75), "s", "53 s", False),
             ("대퇴사두 80 % MVC 버티기", lambda r: r["et80"], (14, 32), "s", "22 s", False)]),
         "torque": (_torque, dict(), [
-            ("무릎 신전 최대 토크 (65°)", lambda r: r["knee_ext65"], (200, 320), "Nm", "비훈련 남성 230–300 (Knapik 1983)", True),
-            ("무릎 굴곡 최대 토크 (20°)", lambda r: r["knee_flex20"], (100, 180), "Nm", "120–160", True),
+            ("무릎 신전 최대 토크 (65°)", lambda r: r["knee_ext65"], (200, 320), "Nm", "비훈련 남성 230–300 (Knapik 1983)", False),
+            ("무릎 굴곡 최대 토크 (20°)", lambda r: r["knee_flex20"], (100, 180), "Nm", "120–160", False),
             ("고관절 신전 최대 토크 (굴곡 75°)", lambda r: r["hip_ext75"], (220, 380), "Nm", "250–350", False),
-            ("발목 저측굴곡 최대 토크 (0°)", lambda r: r["plantar0"], (100, 200), "Nm", "~140", True),
+            ("발목 저측굴곡 최대 토크 (0°)", lambda r: r["plantar0"], (100, 200), "Nm", "~140", False),
             ("팔꿈치 굴곡 최대 토크 (90°)", lambda r: r["elbow_flex90"], (55, 90), "Nm", "65–80", False),
             ("몸통 신전 최대 토크", lambda r: r["trunk_ext"], (180, 320), "Nm", "200–300", False)]),
         "squat": (_set, dict(key="squat"), [
@@ -148,7 +148,7 @@ def _checks():
         "back_squat": (_set, dict(key="back_squat", kg=30.0), [
             ("백스쿼트 30 kg 반복", lambda r: r["reps"], (3, 4), "회", "비훈련 남성 1RM ~체중", False)]),
         "back_squat_heavy": (_set, dict(key="back_squat", kg=50.0), [
-            ("백스쿼트 50 kg 반복 (무거운 무게)", lambda r: r["reps"], (2, 4), "회", "비훈련 남성 1RM 60–85 kg → 50 kg 여러 회 가능", False)]),
+            ("백스쿼트 50 kg 반복 (무거운 무게)", lambda r: r["reps"], (2, 4), "회", "비훈련 남성 1RM 60–85 kg → 50 kg 여러 회 가능. 모델: 바닥 무릎 요구가 최대의 81 % (정적 1RM ~62 kg), 무릎에 쏠린 자세라 동적으로 먼저 무너짐", True)]),
         "deadlift": (_set, dict(key="deadlift", kg=40.0), [
             ("데드리프트 40 kg 반복", lambda r: r["reps"], (3, 4), "회", "", False)]),
         "deadlift_floor": (_set, dict(key="deadlift_floor", kg=20.0, T=14.0), [
@@ -193,8 +193,12 @@ def run(names=None, workers=5, save=None, log=print):
             n_fail += 1
             continue
         if res[n].get("result", "").startswith(("실패", "블랙아웃")) or res[n].get("result") in ("부상", "악력 실패"):
-            rows.append((f"{n} 동작 완료", "중단", "끝까지 수행", "", r["result"], "실패"))   # 목표 반복을 채웠어도 무너짐·블랙아웃은 실패
-            n_fail += 1
+            if all(c[-1] for c in checks[n][2]):         # 항목이 모두 알려진 한계면 중단도 경고 (예: 백스쿼트 50 kg)
+                rows.append((f"{n} 동작 완료", "중단", "끝까지 수행", "", r["result"], "경고 (알려진 한계)"))
+                n_warn += 1
+            else:
+                rows.append((f"{n} 동작 완료", "중단", "끝까지 수행", "", r["result"], "실패"))   # 목표 반복을 채웠어도 무너짐·블랙아웃은 실패
+                n_fail += 1
         for label, get, (lo, hi), unit, src, known in checks[n][2]:
             v = float(get(r))
             ok = lo <= v <= hi

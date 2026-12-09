@@ -40,6 +40,8 @@ def _toward(x, target, dt, tau_up, tau_dn):
     return x + (target - x) * (1 - np.exp(-dt / max(tau, 1e-6)))
 
 
+LIVER_FF = 0.6   # 운동 중 근육 포도당 흡수를 간이 피드포워드로 메우는 비율 (글루카곤·아드레날린 효과는 hep_drive 에 따로)
+
 class Autonomic:
     def __init__(self, h):
         self.h = h
@@ -228,7 +230,7 @@ class Autonomic:
         gng = (4.5 * (1 + 0.3 * (self.cortisol - 1)) * (1 + 0.5 * max(0.0, self.glucagon - 1)) * (1 + 2.0 * max(0.0, 1 - self.insulin / 0.3))
                + 0.1 * met.lipolysis) * dt_h   # 포도당 신생 — 인슐린이 없으면 2~3배 (케톤산증 고혈당)
         # 간 방출: 호르몬 + 운동 중 근육 흡수를 거의 맞춰주는 피드포워드 (글리코겐이 바닥나면 신생만 남음 → '벽')
-        liver_out = (11.0 * hep_drive * dt_h) + 0.9 * exer
+        liver_out = (11.0 * hep_drive * dt_h) + LIVER_FF * exer
         if self.liver_gly < 15:
             liver_out = min(liver_out, gng + self.liver_gly * 0.5)
         liver_out = max(liver_out, gng)
