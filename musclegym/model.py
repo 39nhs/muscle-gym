@@ -107,12 +107,102 @@ def fix_coupled_dofs(m):
             m.eq_solref[e, 0] = COUPLED_SOLREF
 
 
+# 이두 원위 힘줄의 요골 감김 (회외 모멘트암 보정). 값은 사체 곡선 + 원래 굴곡 모멘트암에 맞춘 격자 탐색 결과 — README "이두 회외 모멘트암" 참조
+BIC_WRAP_R = 0.010          # 감김 구 반지름 m (요골 목 + 결절)
+BIC_WRAP_H = 0.010          # 구 중심: 원래 정지점 높이에서 회내축을 따라 옮긴 거리 m
+BIC_WRAP_PHI = 340.0        # 정지점 각도 (원래 결절 방향 u 에서 v = 축 × u 쪽으로) °
+BIC_WRAP_PSI = 270.0        # 감김 방향을 고르는 sidesite 각도 °
+_TENDON_PROPS = ("stiffness", "damping", "springlength", "range", "limited", "width", "rgba", "group", "armature",
+                 "frictionloss", "margin", "actfrclimited", "actfrcrange", "solref_limit", "solimp_limit",
+                 "solref_friction", "solimp_friction")
+
+
+def fix_biceps_radius_wrap(spec):
+    """이두 원위 힘줄이 전완을 엎칠(회내) 때 요골 목을 감아 도는 '캠'을 넣음.
+    원본: 위팔뼈 끝 점 → 요골 위 두 점. 회외 모멘트암이 20° 회외에서 최대(17 mm)이고 80° 회내에서는 거꾸로 회내근이 됨.
+    사체 실험: 회외 위치에서 작고(60° 회외 5.7 mm), 중립 ~10 mm, 회내 쪽에서 유지되며 이두는 회내근이 되지 않음
+    (Haugstvedt 2001, Weir 2010). 회외 모멘트암은 팔꿈치를 펼수록 작아짐 (Murray 1995).
+    새 경로: 위팔뼈 마지막 점 (장두 P8 = 단두 P5, 같은 자리) → 요골 목의 구 (중심이 회내축 위라 전완을 돌려도 제자리) → 결절 위 정지점.
+    장두·단두가 같은 원위 힘줄을 씀 (실제로도 한 힘줄). 단두의 팔꿈치 감김 타원은 뺌 (장두에는 원래 없음).
+    경유점을 두지 않아 굴곡·회외 모멘트암이 함께 기하로 정해짐: 회외 때 굴곡 모멘트암이 커지는 원래 성질도 유지."""
+    for side in ("r", "l"):
+        sfx = "" if side == "r" else "_l"
+        rad = spec.body(f"radius_{side}")
+        a = np.array(spec.joint(f"pro_sup_{side}").axis, float); a /= np.linalg.norm(a)
+        p11 = np.array(spec.site(f"BIClong_BIClong-P11_{side}").pos, float)
+        p10 = np.array(spec.site(f"BIClong_BIClong-P10_{side}").pos, float)
+        c0 = (p11 @ a) * a                                   # 정지점 높이의 회내축 위 점 (축은 요골 원점을 지남)
+        u = (p10 - c0) - ((p10 - c0) @ a) * a; u /= np.linalg.norm(u)
+        v = np.cross(a, u)                                   # 왼쪽은 거울상 → 같은 식이 거울 대칭 형상을 줌
+        c = c0 + BIC_WRAP_H * np.sign(a[1]) * a              # 몸쪽(팔꿈치 쪽)으로: 왼쪽은 축 방향이 반대
+        dirn = lambda deg: np.cos(np.radians(deg)) * u + np.sin(np.radians(deg)) * v
+        cyl = rad.add_geom()
+        cyl.name = f"BIC_radius_wrap_{side}"
+        cyl.type = mujoco.mjtGeom.mjGEOM_SPHERE            # 원통은 팔을 다 펴면 힘줄이 축과 나란해져 감김이 튐 (길이 ~9 mm 불연속)
+        cyl.pos = c
+        cyl.size = [BIC_WRAP_R, 0, 0]
+        cyl.contype = cyl.conaffinity = 0
+        cyl.group = 3
+        cyl.density = 0
+        cyl.rgba = [0.5, 0.5, 0.9, 0.3]
+        ss = rad.add_site()
+        ss.name = f"BIC_radius_wrap_side_{side}"
+        ss.pos = c + 3 * BIC_WRAP_R * dirn(BIC_WRAP_PSI)
+        ss.group = 5
+        for mn, ncut in (("BIClong", 2), ("BICshort", 3)):   # 장두: P10·P11 / 단두: 팔꿈치 타원·P6·P7 을 새 끝으로 바꿈
+            old = spec.tendon(f"{mn}_tendon{sfx}")
+            path = [(w.type, w.target.name, w.sidesite.name if w.sidesite else "") for w in old.path]
+            props = {k: getattr(old, k) for k in _TENDON_PROPS}
+            props = {k: (np.array(x) if not isinstance(x, (int, float, str)) and hasattr(x, "__len__") else x)
+                     for k, x in props.items()}
+            ins = rad.add_site()
+            ins.name = f"{mn}_radius_insert_{side}"
+            ins.pos = c + 1.05 * BIC_WRAP_R * dirn(BIC_WRAP_PHI)
+            ins.group = 5
+            ref = spec.add_tendon()                            # 원래 경로 복사본 (힘 없음, 숨김): 길이 맞춤 기준
+            ref.name = f"{mn}_tendon{sfx}_ref"
+            ref.group = 5
+            ref.rgba = [0, 0, 0, 0]
+            spec.delete(old)
+            t = spec.add_tendon()
+            t.name = f"{mn}_tendon{sfx}"
+            for k, x in props.items():
+                setattr(t, k, x)
+            for tt, rows in ((ref, path), (t, path[:-ncut])):
+                for ty, name, sd in rows:
+                    if ty == mujoco.mjtWrap.mjWRAP_SITE:
+                        tt.wrap_site(name)
+                    else:
+                        tt.wrap_geom(name, sd)
+            t.wrap_geom(cyl.name, ss.name)
+            t.wrap_site(ins.name)
+
+
+def align_biceps_length(m):
+    """새 경로는 원래와 길이가 몇 mm 달라 같은 자세에서 정규화 근섬유 길이·수동 장력이 달라짐.
+    선 자세 기준(qpos0: 팔꿈치 0°, 전완 중립)에서 원래 경로와 같은 길이가 되도록 lengthrange 를 옮김."""
+    d = mujoco.MjData(m)
+    d.qpos[:] = m.qpos0
+    mujoco.mj_kinematics(m, d)
+    mujoco.mj_comPos(m, d)
+    mujoco.mj_tendon(m, d)
+    for side, sfx in (("r", ""), ("l", "_l")):
+        for mn in ("BIClong", "BICshort"):
+            t = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_TENDON, f"{mn}_tendon{sfx}")
+            r = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_TENDON, f"{mn}_tendon{sfx}_ref")
+            a = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, f"{mn}{sfx}")
+            if min(t, r, a) < 0:
+                continue
+            m.actuator_lengthrange[a] += d.ten_length[t] - d.ten_length[r]
+
+
 def build() -> GameModel:
     import myo_sim
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         spec = myo_sim.load_spec("myofullbody")
+    fix_biceps_radius_wrap(spec)
 
     # 시각 품질 / 오프스크린 버퍼
     spec.visual.global_.offwidth = 1280
@@ -227,6 +317,7 @@ def build() -> GameModel:
         warnings.simplefilter("ignore")
         m = spec.compile()
     fix_coupled_dofs(m)
+    align_biceps_length(m)
     d = mujoco.MjData(m)
     gm = GameModel(m=m, d=d)
     for name, bname in SUPPORTS.items():

@@ -85,11 +85,12 @@ def root_quat(pose: dict) -> np.ndarray:
 
 # ---------------------------------------------------------------------------
 P = dict  # 가독성
+# pro_sup: + = 엎침(회내, 손바닥 아래), − = 뒤침(회외, 손바닥 위) — 손뼈 위치로 확인 (12-10). 컬·친업은 −80.
 
 STAND = P(shoulder_elv=6, elv_angle=0)
 HANG = P(shoulder_elv=165, elv_angle=35, elbow=5, fist=True)
 HANG_TOP = P(shoulder_elv=55, elv_angle=35, elbow=115, fist=True, hip=10)
-CHINUP_TOP = P(shoulder_elv=35, elv_angle=80, elbow=125, pro_sup=80, fist=True, hip=10)
+CHINUP_TOP = P(shoulder_elv=35, elv_angle=80, elbow=125, pro_sup=-80, fist=True, hip=10)
 PUSH_TOP = P(pitch=74, shoulder_elv=74, elv_angle=80, elbow=0, wrist=-40, spine=0)
 PUSH_BOT = P(pitch=84, shoulder_elv=25, elv_angle=60, elbow=95, wrist=-40)
 DIP_TOP = P(shoulder_elv=12, elv_angle=-30, elbow=2, fist=True, knee=60, hip=10)
@@ -147,8 +148,8 @@ FSQ_TOP = P(shoulder_elv=85, elv_angle=95, elbow=140, shoulder_rot=0, fist=True)
 FSQ_BOT = P(shoulder_elv=85, elv_angle=95, elbow=140, shoulder_rot=0, fist=True, hip=82, knee=105, ankle=36, spine=-4)
 ROW_BOT = P(shoulder_elv=38, elv_angle=90, elbow=0, fist=True, hip=50, knee=25, spine=-10)   # 상체 ~40° 힌지, 팔 수직 (바가 어깨 바로 아래)
 ROW_TOP = P(shoulder_elv=20, elv_angle=60, elbow=105, fist=True, hip=50, knee=25, spine=-10)
-CURL_BOT = P(shoulder_elv=8, elv_angle=60, elbow=8, pro_sup=80, fist=True)
-CURL_TOP = P(shoulder_elv=12, elv_angle=60, elbow=125, pro_sup=80, fist=True)
+CURL_BOT = P(shoulder_elv=8, elv_angle=60, elbow=8, pro_sup=-80, fist=True)
+CURL_TOP = P(shoulder_elv=12, elv_angle=60, elbow=125, pro_sup=-80, fist=True)
 GOBLET_TOP = P(shoulder_elv=35, elv_angle=90, elbow=135, fist=True)
 GOBLET_BOT = P(shoulder_elv=35, elv_angle=90, elbow=135, fist=True, hip=78, knee=105, ankle=36, spine=-8)   # 고블릿: 상체가 가장 곧음
 FARMER = P(shoulder_elv=6, elv_angle=0, elbow=0, fist=True)
@@ -190,7 +191,7 @@ ACTIVITIES = [
     Activity("pullup", "풀업", "exercise", ("hand_r", "hand_l"), "bar",
              [HANG, HANG_TOP], 3.0, desc="광배근·이두·악력", clearance=0.25, stars=2),
     Activity("chinup", "친업", "exercise", ("hand_r", "hand_l"), "bar",
-             [P(HANG, pro_sup=80, elv_angle=80), CHINUP_TOP], 3.0, desc="이두·광배근", clearance=0.25, stars=2),
+             [P(HANG, pro_sup=-80, elv_angle=80), CHINUP_TOP], 3.0, desc="이두·광배근", clearance=0.25, stars=2),
     Activity("dip", "딥스", "exercise", ("hand_r", "hand_l"), "parallettes",
              [DIP_TOP, DIP_BOT], 3.0, desc="삼두·가슴 하부", clearance=0.3, stars=2),
     Activity("legraise", "행잉 레그레이즈", "exercise", ("hand_r", "hand_l"), "bar",
