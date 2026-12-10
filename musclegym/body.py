@@ -24,6 +24,7 @@ import mujoco
 import numpy as np
 
 SET_CONST = os.environ.get("MG_SETCONST", "1") == "1"
+LIGAMENTS = os.environ.get("MG_LIG", "1") == "1"   # 인대 끝범위 저항 (0 = 예전처럼 각도 한계로 딱 막음)
 BASE_FAT_FRAC = 0.15          # 원본 모델에 이미 포함됐다고 보는 체지방률
 MUSCLE_DENSITY = 1060.0       # kg/m³
 
@@ -337,6 +338,13 @@ class Body:
                 j = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, jn)
                 if j >= 0 and m.jnt_limited[j]:        # 이 네 관절은 모두 + 방향이 굴곡(배측굴곡·거상)
                     m.jnt_range[j, 1] = max(np.radians(float(v)), m.jnt_range[j, 0] + 0.1)
+        # 해부학적 가동범위는 따로 두고 (인대 저항이 여기서 시작 — ligament.py), MuJoCo 딱딱한 한계는 뼈끼리 닿는 곳(+25°)으로
+        self.anat_range = m.jnt_range.copy()
+        if LIGAMENTS:
+            from .ligament import ligament_joints, BONE_MARGIN
+            js = ligament_joints(m, self.gm)
+            m.jnt_range[js, 0] -= BONE_MARGIN
+            m.jnt_range[js, 1] += BONE_MARGIN
 
     def _bone_axis(self, b):
         """뼈의 긴 축 (body 좌표계 단위 벡터): 팔다리 = 먼 쪽 자식 관절 방향, 몸통 = 위(y)."""

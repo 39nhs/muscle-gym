@@ -98,7 +98,7 @@ def apply_form(w, offsets_deg):
         j = mujoco.mj_name2id(w.m, mujoco.mjtObj.mjOBJ_JOINT, jn)
         if j < 0:
             continue
-        lo, hi = w.m.jnt_range[j]
+        lo, hi = w.body.anat_range[j]
         adr = w.m.jnt_qposadr[j]
         for q in w.frames_q:
             q[adr] = float(np.clip(q[adr] + np.radians(off), lo, hi))

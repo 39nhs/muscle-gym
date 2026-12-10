@@ -7,6 +7,8 @@ from __future__ import annotations
 import warnings
 from dataclasses import dataclass, field
 
+import os
+
 import mujoco
 import numpy as np
 
@@ -97,7 +99,8 @@ COUPLED_SOLREF = 0.005     # 관절 결합 구속 시간 상수 s (원본 0.02)
 # 비복근의 선 자세 수동 장력 보정 남기는 비율 (1 = 다른 근육과 같음). 무릎 편 발목 배측굴곡 10° / 20° 수동 저항:
 #   1.0 → 3.2 / 11 Nm,  0.2 → 11.4 / 22 Nm,  0 → 14.8 / 26 Nm  (Silder 2007: 15–20 / 25–50). 무릎 90° 쪽은 어느 값이든 그대로.
 #   대신 선 자세 대사 30 → 35 W (0.2) / 39 W (0) — 문헌 15–35 W 안에 두려고 0.2
-GASTROC_SHIFT_KEEP = 0.2
+#   12-11: 어깨 미끄럼 자유도(회전근개가 상완골두를 붙잡는 몫)·인대 저항으로 선 자세 +0.9 W → 0.25 (10.6 / 21.1 Nm, 34.2 W)
+GASTROC_SHIFT_KEEP = 0.25
 
 
 def fix_coupled_dofs(m):
@@ -257,6 +260,33 @@ def add_scapular_muscles(spec):
             b_ = np.array(a.biasprm, float); b_[2] = SCAP_F0[mn]; a.biasprm = b_
 
 
+# 어깨(관절와상완) 앞·아래·안쪽 미끄럼 자유도: 원본은 상완골두가 관절와 중심에 고정된 회전만 있어 탈구가 없음.
+# 상완골두가 관절와 테두리(관절순)를 넘으면 앞아래 탈구 (전체 어깨 탈구의 ~95 %, 오구돌기 아래로). 힘은 glenohumeral.py 가 냄.
+# 축 = 관절와 면의 '앞' 방향: 어깨뼈 면은 이마면보다 ~35° 앞으로 돌아 있어 관절와는 바깥·앞(35°)을 봄 → 면 안의 앞 방향 =
+#   흉곽 앞 0.82 + 안쪽 0.57 (압박 방향과 수직). 흉곽 정렬 프레임(scapphant: 어깨뼈 회전을 되돌린 좌표, x 앞 · y 위 · z 바깥).
+#   아래 성분을 섞으면(예전 시도: 앞 0.85·아래 0.45·안쪽 0.25) 매달리기에서 광배근이 팔을 끌어내리는 힘이 '앞 전단'으로 잡혀
+#   풀업 0.8 초 만에 빠짐 — 실제 관절와는 위아래가 앞뒤보다 깊어(~9 vs 5 mm) 그 방향이 훨씬 안정
+#   humphant(elv_angle 뒤)에 두면 축이 거상 면과 같이 돌아 팔을 앞으로 들면 '앞'이 '옆'이 됨
+GH_AXIS = np.array([float(x) for x in os.environ.get("MG_GHAXIS", "0.82,0,-0.57").split(",")])
+GH_RANGE = (-0.006, 0.035)       # m: 뒤로 6 mm (뒤쪽 관절와·관절낭) ~ 앞으로 35 mm (탈구 뒤 견갑골 목·오구돌기에 걸림)
+
+
+def add_gh_translation(spec):
+    for side, sgn in (("r", 1.0), ("l", -1.0)):
+        b = spec.body(f"scapphant_{side}")      # 어깨뼈 회전을 되돌린 몸 (흉곽 정렬); humphant 에 두면 elv_angle 과 같이 돌아감
+        if b is None:
+            continue
+        j = b.add_joint()
+        j.name = f"gh_trans_{side}"
+        j.type = mujoco.mjtJoint.mjJNT_SLIDE
+        ax = GH_AXIS.copy(); ax[2] *= sgn
+        j.axis = ax / np.linalg.norm(ax)
+        j.limited = mujoco.mjtLimited.mjLIMITED_TRUE
+        j.range = list(GH_RANGE)
+        j.damping = [float(os.environ.get("MG_GHDAMP", "1000")), 0.0, 0.0]   # N·s/m: 연골·활액·관절낭 점성. 테두리 강성 ~2e5 N/m × 팔 4 kg 의 임계 감쇠 ~1200 — 20 이면 35 Hz 로 울려 근육이 따라가며 대사 +2 W
+        j.armature = 0.05
+
+
 def scapular_lengthrange(m):
     """새 근육의 길이 범위: 어깨 거상 0–180° × 면각 −30–120° 에서 잰 최소·최대 MTU 길이 (MuJoCo 근육은 이 범위가 근섬유
     0.75–1.05 L0 가 되도록 L0 를 정함 → 팔을 내리면 길고, 머리 위에서 짧음). 결합 관절은 다항식으로 맞춤."""
@@ -297,6 +327,8 @@ def build() -> GameModel:
         spec = myo_sim.load_spec("myofullbody")
     fix_biceps_radius_wrap(spec)
     add_scapular_muscles(spec)
+    if os.environ.get("MG_GHJ", "1") == "1":
+        add_gh_translation(spec)
 
     # 시각 품질 / 오프스크린 버퍼
     spec.visual.global_.offwidth = 1280

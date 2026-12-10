@@ -1,6 +1,7 @@
 """게임 월드: 물리 스텝, 활동(운동/기술) 진행, 지지/소품 배치, 판정, 균형 반사."""
 from __future__ import annotations
 
+import os
 import time
 from collections import deque
 
@@ -14,6 +15,8 @@ from .body import Body, Genome
 from .physiology import Physiology
 from .poses import ACT_BY_KEY, ACTIVITIES, Activity, expand, root_quat
 from . import technique as _technique
+GH_RS = 0.01          # 상완골두 미끄럼 행 가중 배율: 작은 전단은 수동 구조(관절낭·음압)가 받음 — 30 이면 서 있기만 해도 극상근·대원근이 전단을 0 으로 맞추느라 +2 W (37 W)
+GH_KP = 40.0          # 상완골두 위치 추종 이득 (팔다리 150 의 약 1/4)
 
 GRIP_GROUP = "grip"
 
@@ -114,6 +117,12 @@ class World:
             nm = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j) or ""
             if nm.startswith(("elbow_flexion", "knee_angle", "ankle_angle", "mtp", "subtalar")):
                 self.limit_exempt.add(j)
+        from .ligament import Ligaments
+        from .glenohumeral import GlenoHumeral
+        from .body import LIGAMENTS
+        self.lig = Ligaments(self) if LIGAMENTS else None
+        self.gh = (GlenoHumeral(self) if mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "gh_trans_r") >= 0
+                   and os.environ.get("MG_GH", "1") == "1" else None)
         self.kp_body = 150.0
         self.lam_a_default = 2e-5      # 근육 활성도 정규화 (동작별로 바꿀 수 있음)
         # 대사 비용 최소화 가중치 (제어기 선형 비용). 동작별: 서기 1e-5 (173 → 125 W), 자전거 1e-4 (bike.py).
@@ -234,6 +243,7 @@ class World:
         self.session_work = 0.0  # 근육 일 (J)
         self.target_qpos = self.stand_qpos.copy()
         self.pose_override = None
+        self._pose_move = None
         self.start("stand")
 
     # ------------------------------------------------------------------
@@ -249,7 +259,7 @@ class World:
                 j = self.jid.get(name[:-2])
             if j is None:
                 continue
-            lo, hi = m.jnt_range[j]
+            lo, hi = self.body.anat_range[j]            # 해부학적 가동범위 (딱딱한 한계는 +25° 바깥)
             v = np.radians(deg)
             if m.jnt_limited[j]:
                 v = np.clip(v, lo, hi)
@@ -318,6 +328,11 @@ class World:
         mujoco.mj_resetData(m, d)
         self._sp_val = 0.0                                  # qfrc_applied 가 0 으로 지워짐 → 누적 외력 기록도 0
         self._hp_val = np.zeros(2)
+        if self.lig is not None:
+            self.lig.refresh_range()
+            self.lig.reset()
+        if self.gh is not None:
+            self.gh.reset()
         if self.tendon is not None:
             if self.tendon.qcorr is not None:
                 self.tendon.qcorr[:] = 0.0
@@ -439,6 +454,11 @@ class World:
             adrs = np.array([m.jnt_qposadr[self.jid[n]] for n in ("pro_sup_r", "pro_sup_l")])
             k = GRIP_LOCK_K
             self.grip_lock = dict(dof=dofs, adr=adrs, k=k, c=2 * np.sqrt(k * GRIP_I0))
+        if self.gh is not None:
+            # 상완골두 위치는 '대충 가운데'면 됨: 팔다리와 같은 이득(150)으로 추종하면 미끄럼 자유도의 작은 관성에 맞서
+            # 제어 주기마다 ±2000 N 로 흔들림 → 약하게
+            self.ctrl.kp[self.gh.dof] = GH_KP
+            self.ctrl.row_scale = {int(x): GH_RS for x in self.gh.dof}   # 병진 힘 오차 600 N 이 '3 %' 로 보이던 것을 엄격하게
         self.ctrl.kd[:] = 2 * self.damping * np.sqrt(self.ctrl.kp)
         self._kp_start = self.ctrl.kp.copy()
         self.ctrl.a[:] = 0
@@ -490,6 +510,7 @@ class World:
             self._apply_spine_passive(d)                  # 첫 계획부터 수동 요추 모멘트 포함
             self._apply_grip_lock(d)
             self._apply_hip_passive(d)
+            self._apply_joint_passive(d)
             cab = self.equipment.cable is not None
             for _ in range(3):
                 if cab:
@@ -525,6 +546,13 @@ class World:
         val = np.where(ex > 0, -HIP_PASSIVE_A * (np.exp(HIP_PASSIVE_B * ex) - 1.0), 0.0) if self.spine_passive else np.zeros(2)
         d.qfrc_applied[dof] += val - self._hp_val
         self._hp_val = val
+
+    def _apply_joint_passive(self, d):
+        """인대·관절낭 끝범위 저항 + 어깨 관절와상완 미끄럼(탈구) 힘 (ligament.py, glenohumeral.py). 물리 스텝마다."""
+        if self.lig is not None:
+            self.lig.apply(d)
+        if self.gh is not None:
+            self.gh.apply(d)
 
     def _apply_grip_lock(self, d):
         """두 손으로 쥔 봉이 전완 회전을 붙잡는 반력 (qfrc_applied, 회전 스프링·감쇠). 기준 각도 = 키프레임 목표 (그 그립으로 봉을 쥠).
@@ -591,7 +619,7 @@ class World:
     # ------------------------------------------------------------------
     def _target(self) -> np.ndarray:
         if self.pose_override is not None:
-            return self.pose_override
+            return self._pose_at(self.t_act)
         fq = self.frames_q
         if self.bike is not None:
             return self.bike.target(self, self.t_act)
@@ -620,12 +648,57 @@ class World:
         q[3:7] /= np.linalg.norm(q[3:7])
         return q
 
+    def set_pose_override(self, q):
+        """포즈 에디터·시연용 목표 자세. 슬라이더 각도만 넣으면 (1) 결합 관절(어깨뼈·쇄골·무릎뼈…)이 안 맞고 (2) 두 발이 바닥에
+        고정된 채 고관절·무릎만 굽힌 목표는 골반이 서 있는 그대로라 도달할 수 없음 → 제어기가 못 따라가 '자세 붕괴'로 힘을 빼고
+        넘어짐. 동작 키프레임과 같은 보정(결합 관절 → 발바닥 평평 + 무게중심 발 중앙)을 거침."""
+        if q is None:
+            self.pose_override = None
+            self._pose_move = None
+            return
+        q = self.ctrl.consistent(np.asarray(q, float).copy())
+        act = getattr(self, "act", None)
+        if act is not None and self.stand_solve and set(act.supports) == {"foot_r", "foot_l"} and self.bike is None:
+            saved = self.frames_q
+            try:
+                self.frames_q = [q]
+                self._stand_solve(act, quiet=True)
+                q = self.frames_q[0]
+            finally:
+                self.frames_q = saved
+        # 바뀐 목표로 한 번에 뛰지 않고 최소 저크로 옮겨 감 (가장 많이 바뀌는 관절 기준 ~70°/s, 최소 1.2 s) —
+        # 서 있다가 목표가 갑자기 반 스쿼트가 되면 0.5 초 만에 무게중심이 발 밖으로 나가 뒤로 넘어짐
+        start = self.ctrl.q_target.copy() if self.pose_override is not None or self.t_act > 0 else self.d.qpos.copy()
+        dq = np.abs(q[7:] - start[7:]).max() if len(q) > 7 else 0.0
+        self._pose_move = (start, q.copy(), self.t_act, max(1.2, float(dq) / np.radians(70.0)))
+        self.pose_override = q
+
+    def _pose_at(self, t):
+        """포즈 시연 목표: 이전 목표 → 새 목표 최소 저크 보간."""
+        mv = getattr(self, "_pose_move", None)
+        if mv is None:
+            return self.pose_override
+        a, b, t0, T = mv
+        u = min(max((t - t0) / T, 0.0), 1.0)
+        sm = 10 * u ** 3 - 15 * u ** 4 + 6 * u ** 5
+        q = a + (b - a) * sm
+        q[3:7] /= np.linalg.norm(q[3:7])
+        return q
+
     def _plan_phase(self) -> float:
         return (self.t_plan * self.tempo / (self.act.period * self.period_scale)) % 1.0
 
     def _ref_derivs(self):
         """기준 궤적의 관절 속도·가속도 (중심 차분) → 제어기 피드포워드."""
         c = self.ctrl
+        if self.pose_override is not None and getattr(self, "_pose_move", None) is not None:
+            h = 0.02
+            q0, qp, qm = self._pose_at(self.t_act), self._pose_at(self.t_act + h), self._pose_at(self.t_act - h)
+            c.qvel_ref[:] = 0.0
+            c.qacc_ref[:] = 0.0
+            c.qvel_ref[c.hs_v] = (qp[c.hs_q] - qm[c.hs_q]) / (2 * h)
+            c.qacc_ref[c.hs_v] = (qp[c.hs_q] - 2 * q0[c.hs_q] + qm[c.hs_q]) / (h * h)
+            return
         if self.pose_override is not None or (self.bike is None and (self.act.kind == "skill" or len(self.frames_q) < 2)):
             c.qvel_ref[:] = 0.0
             c.qacc_ref[:] = 0.0
@@ -651,7 +724,7 @@ class World:
         c.qvel_ref[c.hs_v] = (qp[c.hs_q] - qm[c.hs_q]) / (2 * h) * r
         c.qacc_ref[c.hs_v] = (qp[c.hs_q] - 2 * q0[c.hs_q] + qm[c.hs_q]) / (h * h) * r * r
 
-    def _stand_solve(self, act):
+    def _stand_solve(self, act, quiet=False):
         """두 발로 선 동작의 키프레임 보정 (자세 정의는 골반을 세운 채 관절각만 적으므로 그대로 쓰면
         발이 기울거나 공중에 뜬 채 고정된다):
           (1) 몸 전체를 앞뒤로 기울여(루트 피치) 발바닥을 선 자세와 같은 각도로 — 바닥에 평평하게
@@ -664,8 +737,8 @@ class World:
         toes = [self.gm.body("toes" + s) for s in sides]
         ank = [m.jnt_qposadr[self.jid["ankle_angle" + s]] for s in sides]
         hip = [m.jnt_qposadr[self.jid["hip_flexion" + s]] for s in sides]
-        jr_a = m.jnt_range[self.jid["ankle_angle_r"]]
-        jr_h = m.jnt_range[self.jid["hip_flexion_r"]]
+        jr_a = self.body.anat_range[self.jid["ankle_angle_r"]]
+        jr_h = self.body.anat_range[self.jid["hip_flexion_r"]]
 
         def kin(q):
             sd.qpos[:] = q
@@ -726,7 +799,8 @@ class World:
             new_frames.append(q)
         self.frames_q = new_frames
         self.stand_fix = worst
-        self.log(f"선 자세 보정 (발바닥 평평 + 무게중심 발 중앙): 최대 오프셋 {worst*100:.1f} cm")
+        if not quiet:
+            self.log(f"선 자세 보정 (발바닥 평평 + 무게중심 발 중앙): 최대 오프셋 {worst*100:.1f} cm")
 
     def _prebalance(self, act):
         """키프레임마다 균형 관절을 가우스-뉴턴으로 조정해, 설계된 몸 방향(루트 쿼터니언)에서
@@ -769,7 +843,7 @@ class World:
                 for k, (qa, j) in enumerate(zip(idx, jids)):
                     v = np.clip(q[qa] + 0.7 * dq[k], q_orig[qa] - np.radians(45), q_orig[qa] + np.radians(45))
                     if m.jnt_limited[j]:
-                        v = np.clip(v, m.jnt_range[j, 0] + 0.02, m.jnt_range[j, 1] - 0.02)
+                        v = np.clip(v, self.body.anat_range[j, 0] + 0.02, self.body.anat_range[j, 1] - 0.02)
                     q[qa] = v
                 q = self.ctrl.consistent(q)
             worst = max(worst, float(np.linalg.norm(offset(q))))
@@ -990,6 +1064,10 @@ class World:
         self.limit_load = 0.0
         self.limit_joint = ""
         d = self.d
+        if self.limit_check and self.lig is not None:
+            # 인대에 기대 버팀 = 해부학적 끝을 넘어 걸린 인대 토크 (예전: 각도 한계 구속 반력)
+            t, nm, _ = self.lig.worst(exempt=[j for j in self.lig.jids if j in self.limit_exempt or int(self.m.jnt_dofadr[j]) in self.light_dofs])
+            self.limit_load, self.limit_joint = t, nm
         if self.limit_check and d.nefc:
             lm = np.where(d.efc_type == mujoco.mjtConstraint.mjCNSTR_LIMIT_JOINT)[0]
             for r in lm:
@@ -1120,8 +1198,8 @@ class World:
         """넘어짐·자세 붕괴 감지: 균형(ZMP)이 지지면 밖으로 크게(2.5배) 나가거나 자세 오차가 60° 넘는 상태가 1초 이상이면
         세트 실패로 보고 힘을 뺌 (자세 오차 기준 60°). 실제 사람은 실패하면 버티기를 멈춤 — 안 그러면 넘어진 채 최대 힘으로 버둥거려
         대사 ~5 kW·머리 아래로 블랙아웃까지 감."""
-        if not self.collapse_detect or self.gave_up or self.phys.god_mode or self.t_act < 1.0:
-            return
+        if not self.collapse_detect or self.gave_up or self.phys.god_mode or self.t_act < 1.0 or self.pose_override is not None:
+            return                       # 포즈 시연 중에는 세트가 아니라 판정·넘어짐 없음
         zr = self.balance_ratio.get("ZMP", 0.0) if self.balance_ratio else 0.0
         bad = zr > 2.5 or self.pose_err > 60.0      # 자세 오차 기준은 넉넉히 (컬처럼 빠른 동작의 지연을 붕괴로 오인하지 않게)
         self._collapse_t = self._collapse_t + dt if bad else max(0.0, self._collapse_t - 2 * dt)
@@ -1304,6 +1382,8 @@ class World:
                         self.ctrl.kd[:] = 2 * self.damping * np.sqrt(self.ctrl.kp)
                 self._support_forces()
                 self._grip_check(dtc)
+                if self.gh is not None:
+                    self.gh.update(dtc)
                 self._evaluate(dtc)
                 self._collapse_check(dtc)
                 if self.bike is not None:
@@ -1328,6 +1408,7 @@ class World:
             self._apply_spine_passive(d)
             self._apply_grip_lock(d)
             self._apply_hip_passive(d)
+            self._apply_joint_passive(d)
             if self.tendon_elastic:
                 if self.tendon is None:
                     from .tendon import ElasticTendon

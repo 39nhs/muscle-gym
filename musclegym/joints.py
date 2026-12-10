@@ -57,6 +57,11 @@ class JointHealth:
         self.comp = np.zeros(n)        # 연골 단기 압축 (0~1)
         self.cart = np.zeros(n)        # 연골 구조 손상 (누적, 거의 영구)
         self.lax = np.zeros(n)         # 인대 느슨함
+        # 어깨 관절와상완 (glenohumeral.py): [오른쪽, 왼쪽]
+        self.gh_labrum = np.ones(2)    # 관절순(테두리) 높이 배율: 탈구 때 찢어짐(Bankart) → 다음 탈구가 쉬워짐
+        self.gh_capsule = np.ones(2)   # 앞 관절낭 강성 배율: 탈구 때 늘어나거나 찢어짐
+        self.gh_disloc = np.zeros(2)   # 1 = 지금 빠져 있음
+        self.gh_count = np.zeros(2)    # 탈구 횟수
         self.sprain = np.zeros(n)      # 염좌 정도
         self.effusion = np.zeros(n)    # 부종 ml
         self.creep = 0.0               # 허리 끝범위 크리프 (지연성 담)
@@ -219,7 +224,7 @@ class JointHealth:
                 continue
             exc = 0.0
             for j in js:
-                lo, hi = m.jnt_range[j]
+                lo, hi = getattr(world.body, "anat_range", m.jnt_range)[j]
                 mid = 0.5 * (lo + hi)
                 half = 0.5 * (hi - lo) * rom * (1.0 if k != "lumbar" else 1.0 - 0.35 * guard_l)
                 q = d.qpos[m.jnt_qposadr[j]]
@@ -381,7 +386,7 @@ class JointHealth:
             self.guard[k] *= 0.8
         self.events.append(f"스트레칭 {minutes}분 → 가동범위 +{self.flex_train*100:.1f}% (누적)")
 
-    KEYS = ("comp", "cart", "lax", "sprain", "effusion", "tendon_cap", "tendon_dam", "flex", "flex_train", "beighton", "rib_gap",
+    KEYS = ("gh_labrum", "gh_capsule", "gh_disloc", "gh_count", "comp", "cart", "lax", "sprain", "effusion", "tendon_cap", "tendon_dam", "flex", "flex_train", "beighton", "rib_gap",
             "cramp_trait", "acute", "chronic", "creep")
 
     def to_dict(self):

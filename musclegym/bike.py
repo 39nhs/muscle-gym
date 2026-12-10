@@ -92,7 +92,7 @@ class Bike:
         mid_x = float(sd.xpos[w.gm.root_body][0])
         self.px = {s: mid_x + (-1 if s == "r" else 1) * max(0.12, abs(float(sd.xpos[w.gm.body("toes_" + s)][0]) - mid_x)) for s in ("r", "l")}
         adr = {s: [m.jnt_qposadr[w.jid[n + "_" + s]] for n in LEG] for s in ("r", "l")}
-        rng = {s: [m.jnt_range[w.jid[n + "_" + s]] for n in LEG] for s in ("r", "l")}
+        rng = {s: [w.body.anat_range[w.jid[n + "_" + s]] for n in LEG] for s in ("r", "l")}
         self.adr = adr
         ths = np.radians(np.arange(0, 360, 5))
         table = {s: np.zeros((len(ths), 4)) for s in ("r", "l")}

@@ -144,6 +144,8 @@ class MuscleController:
         self.delta = np.zeros(0)
         self.track_short = 0.0
         self.gravity_comp = True
+        self.row_scale: dict = {}             # 자유도 → 계획 행 가중 배율
+        self.hidden_applied = None          # qfrc_applied 중 계획에서 뺄 몫 (glenohumeral.py)
 
         # --- 진단 ----------------------------------------------------------
         self.h = np.zeros(self.nind)
@@ -260,6 +262,8 @@ class MuscleController:
             self.M += jp.T @ Ma @ jp
         Mr = T.T @ self.M @ T
         ext = d.qfrc_applied.copy()
+        if self.hidden_applied is not None:
+            ext -= self.hidden_applied        # 계획이 기대면 안 되는 외력 (어깨 관절와 테두리: 근육이 상완골두를 가운데 두도록 계획)
         te = TENDON_HOOK.get(id(m))
         if te is not None and te.ready(d) and te.qcorr is not None:
             ext -= te.qcorr               # 탄성 힘줄 보정은 외력이 아니라 근육 힘 (아래 근육 행렬이 근섬유 상태로 앎)
@@ -390,6 +394,10 @@ class MuscleController:
         cap = np.abs(A).sum(axis=1) + 1.0
         rw = 1.0 / cap
         rw[self.free_cols] = self.root_weight / mg
+        for dof_, f_ in self.row_scale.items():      # 행 가중 배율 (어깨 상완골두 미끄럼: 병진 힘 균형을 엄격하게)
+            ci_ = int(self.col[int(dof_)])
+            if ci_ >= 0:
+                rw[ci_] *= f_
         sc_l, sc_r = mg, 10.0
         fc = self.free_cols
         top = np.hstack([A, JF.T * sc_l, -Mr[:, fc] * sc_r]) * rw[:, None]

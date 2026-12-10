@@ -184,7 +184,7 @@ def _flatten(w, ref, q):
 def _adr(w, names, s):
     m = w.m
     j = [w.jid[n + s] for n in names]
-    return np.array([m.jnt_qposadr[i] for i in j]), m.jnt_range[j, 0] + 0.01, m.jnt_range[j, 1] - 0.01
+    return np.array([m.jnt_qposadr[i] for i in j]), w.body.anat_range[j, 0] + 0.01, w.body.anat_range[j, 1] - 0.01
 
 
 def _plant_res(w, ref, sd, s, W, psi):
@@ -273,7 +273,7 @@ def _shin_solve(w, act, ref, q, dshin, depth0, arms):
     m = w.m
     qa = lambda n: np.array([m.jnt_qposadr[w.jid[n + s]] for s in SIDES])
     ank, knee, hip, sh = qa("ankle_angle"), qa("knee_angle"), qa("hip_flexion"), qa("shoulder_elv")
-    rng = lambda n: m.jnt_range[w.jid[n + "_r"]]
+    rng = lambda n: w.body.anat_range[w.jid[n + "_r"]]
     q = q.copy()
     q[ank] = np.clip(q[ank] + dshin, rng("ankle_angle")[0] + 0.02, rng("ankle_angle")[1] - 0.02)
     n = 3 if arms else 2
@@ -418,7 +418,7 @@ def apply_frames(w, act, tech: dict):
     if tech.get("spine"):
         js = w.jid.get("flex_extension")
         a = w.m.jnt_qposadr[js]
-        lo, hi = w.m.jnt_range[js]
+        lo, hi = w.body.anat_range[js]
         q[a] = float(np.clip(q[a] + np.radians(tech["spine"]), lo + 0.02, hi - 0.02))    # + = 상체를 더 세움(신전)
         q = w.ctrl.consistent(q)
     dshin = np.radians(tech.get("shin", 0.0))

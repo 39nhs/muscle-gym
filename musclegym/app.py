@@ -1049,14 +1049,14 @@ class App(PhysioTabs):
 
     def _pose_apply(self):
         if not self.v_pose_on.get():
-            self.w.pose_override = None
+            self.w.set_pose_override(None)
             return
         q = self.w.frames_q[0].copy() if self.w.frames_q else self.w.stand_qpos.copy()
         for k, v in self.v_pose.items():
             for nm in ALIAS[k]:
                 j = self.w.jid[nm]
                 q[self.w.m.jnt_qposadr[j]] = np.radians(v.get())
-        self.w.pose_override = q
+        self.w.set_pose_override(q)                # 결합 관절 + 두 발이면 발바닥 평평·무게중심 발 중앙 보정
 
     def _pose_from_target(self):
         for k, v in self.v_pose.items():

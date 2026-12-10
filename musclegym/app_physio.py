@@ -573,6 +573,16 @@ class PhysioTabs:
         self.tv_tendon = tt
         self.lbl_jstate = ttk.Label(t, text="", font=("Consolas", 9), justify="left")
         self.lbl_jstate.pack(anchor="w", pady=4)
+        ttk.Label(t, text="어깨 관절와상완 (상완골두 앞 미끄럼 · 탈구 · 정복) — glenohumeral.py", style="Big.TLabel").pack(anchor="w", pady=(6, 0))
+        self.lbl_gh = ttk.Label(t, text="", font=("Consolas", 9), justify="left")
+        self.lbl_gh.pack(anchor="w")
+        r = ttk.Frame(t); r.pack(fill="x", pady=2)
+        for side, lab in ((0, "오른"), (1, "왼")):
+            ttk.Button(r, text=f"🩺 {lab} 어깨 정복 (힘 빼고 당기기)", command=lambda s_=side: self._gh_reduce(s_)).pack(side="left", padx=2)
+        ttk.Label(t, text=("· 각도로 막지 않음: 가동범위 끝을 넘으면 인대·관절낭 저항이 지수로 커짐 (ligament.py). 뼈끼리 닿는 곳은 +25°.\n"
+                           "· 상완골두는 근육이 눌러 붙인 얕은 접시 안에 있음. 팔을 벌린 채 뒤로 꺾이면(외회전 끝 지렛대) 테두리를 넘어 빠지고,\n"
+                           "  빠지면 같은 근육 압박이 바깥에 붙잡아 혼자 안 들어감. 관절순이 찢어져 다음 탈구가 쉬워짐."),
+                  style="Dim.TLabel", justify="left").pack(anchor="w")
         self._lesion_panel(t)
         ttk.Label(t, text="개인 형질", style="Big.TLabel").pack(anchor="w")
         self.v_flex = tk.DoubleVar(value=J.flex)
@@ -589,6 +599,10 @@ class PhysioTabs:
                            "  건강한 사람은 정상 측굴(~35°)로 닿지 않고, 갈비뼈가 장기를 손상시킨다는 근거는 없습니다.\n"
                            "· 유연성(가동범위)은 인대 끝범위 부하·염좌·담 결림(크리프)에 관여합니다. 스트레칭 효과는 2주 이상, 안 하면 서서히 감소."),
                   style="Dim.TLabel", justify="left").pack(anchor="w")
+
+    def _gh_reduce(self, side):
+        if self.w.gh is None or not self.w.gh.reduce(side):
+            self.w.log("빠진 어깨가 없음")
 
     def _lesion_panel(self, t):
         """근육 손실 (파열·마비·부분) — lesion.py. 영구 손상이라 '부상 치료'로 낫지 않음, 여기서 해제."""
@@ -672,3 +686,6 @@ class PhysioTabs:
             f"   옆구리 결림 {J.stitch:.0%} (몸통 흔들림 {J.jolt:.1f} m/s²)\n"
             f"갈비뼈–골반 간격 지금 {getattr(J, 'rib_gap_now', J.rib_gap):.1f} cm  닿음 통증 {J.rib_pain:.0%}   허리 크리프 {J.creep:.0f}\n"
             f"급성/만성 부하 비율 {J.acwr():.2f} (1.5 넘으면 부상 위험↑)   가동범위 ×{J.rom():.2f}   관절 통증 {J.pain():.0%}"))
+        if getattr(w, "gh", None) is not None:
+            lt, ln, lr = w.lig.worst() if w.lig is not None else (0.0, "", 0.0)
+            self.lbl_gh.configure(text=w.gh.status() + f"\n가장 큰 인대 저항: {ln} {lt:.0f} Nm (근육 최대 토크 합의 {lr:.0%})")
