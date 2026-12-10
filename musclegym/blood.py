@@ -55,6 +55,9 @@ def p_sat_o2(po2, ph=7.4, temp=37.0, pco2=40.0):
     return 1.0 / (23400.0 / (x ** 3 + 150.0 * x) + 1.0)
 
 
+KETO_GLY = 2.0   # 간 글리코겐 고갈 시 케톤 생성 배율 − 1: 단식 24 h 0.45 · 48 h 1.34 mmol/L (문헌 0.2–0.5 · 1–2, Cahill 2006)
+
+
 class Blood:
     def __init__(self, h):
         self.h = h
@@ -311,11 +314,12 @@ class Blood:
         # 알코올: 간 분해 일정 속도 (~0.1 g/kg/h)
         self.bac = max(0.0, self.bac - 0.11 * h.mass * dt_h)            # 제거 ~0.017 %/h (Widmark 평균 0.018, 법의학 0.017–0.020)
         # 케톤·유리지방산
+        # 간 글리코겐이 바닥나면 말로닐-CoA ↓ → CPT1 이 풀려 지방산이 케톤 쪽으로 (McGarry & Foster 1980). 예전 ×1.5 에선 단식 48 h 0.7 mmol/L
         low_ins = float(np.clip(1 - insulin / 0.6, 0, 1))
         # 유리지방산은 지방 분해 속도로 metabolism.py 가 정함
         # 케톤 생성: 인슐린↓ + 유리지방산↑ (간 글리코겐이 적으면 더). 이용(뇌·근육)은 ~2 mmol/L 근처에서 포화 → 인슐린이 없으면 쌓임
         # 공복 24h 0.2–0.5, 48h 1–2 mmol/L (Cahill 2006), 제1형 인슐린 중단 시 12–24h 에 케톤산증
-        keto_prod = 0.08 * self.ffa ** 2 * low_ins ** 1.5 * (1 + 0.5 * (1 - min(1.0, liver_gly / 110))) * (1 + 0.3 * self.bac_pct() * 10)
+        keto_prod = 0.08 * self.ffa ** 2 * low_ins ** 1.5 * (1 + KETO_GLY * (1 - min(1.0, liver_gly / 110))) * (1 + 0.3 * self.bac_pct() * 10)
         keto_clear = (0.03 + 0.1 * min(1.0, demand)) * min(self.ketone, 2.0)
         self.ketone = float(np.clip(self.ketone + (keto_prod - keto_clear) * dt / 60, 0.02, 25))
         # 중성지방: 식사 지방(유미미립자) + 과당·간 지방 VLDL, 지단백 분해효소(인슐린·운동)로 제거

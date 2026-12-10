@@ -94,6 +94,12 @@ class GameModel:
 COUPLED_SOLREF = 0.005     # 관절 결합 구속 시간 상수 s (원본 0.02)
 
 
+# 비복근의 선 자세 수동 장력 보정 남기는 비율 (1 = 다른 근육과 같음). 무릎 편 발목 배측굴곡 10° / 20° 수동 저항:
+#   1.0 → 3.2 / 11 Nm,  0.2 → 11.4 / 22 Nm,  0 → 14.8 / 26 Nm  (Silder 2007: 15–20 / 25–50). 무릎 90° 쪽은 어느 값이든 그대로.
+#   대신 선 자세 대사 30 → 35 W (0.2) / 39 W (0) — 문헌 15–35 W 안에 두려고 0.2
+GASTROC_SHIFT_KEEP = 0.2
+
+
 def fix_coupled_dofs(m):
     """관절 결합(종속) 자유도 정리 — 무릎 결합 병진·슬개 회전, 요추 분절, 견갑대처럼 주 관절에 다항식으로 묶여 따라
     움직이는 자유도:
@@ -474,6 +480,9 @@ def build() -> GameModel:
                "OP", "ADP", "FPB", "APB", "ADM", "FDM", "RI", "LU", "UI", "DI", "ODM", "PI", "MP", "MD")
         names = [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_ACTUATOR, int(i)) or "" for i in mus]
         shift[np.array([nm.startswith(arm) for nm in names])] = 0.0
+        # 비복근: 무릎을 편 발목 배측굴곡 수동 저항이 문헌(Silder 2007)의 1/5–1/2 이라 보정 일부만 (GASTROC_SHIFT_KEEP)
+        gas = np.array([nm.startswith(("gasmed", "gaslat")) for nm in names])
+        shift[gas] *= GASTROC_SHIFT_KEEP
         m.actuator_biasprm[mus, 0] -= shift
         m.actuator_biasprm[mus, 1] -= shift
         gm.passive_shift = shift

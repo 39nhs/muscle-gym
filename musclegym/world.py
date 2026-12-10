@@ -151,12 +151,8 @@ class World:
         self.t_plan = 0.0
         self.plan_rate = 1.0
         self._stall_t = 0.0
-        # 동작 키 → 기법 손잡이 값 (technique.py: 스탠스·발 각도·정강이·템포·안장). 프론트 스쿼트는 기본값 그대로라도 기법 경로(발 고정 +
-        # 사이 키프레임)를 씀 — 원래 두 장 키프레임 보간으로는 발이 끌려 2회 뒤 균형을 잃음
-        # 바닥 데드리프트 기본 기법 (Neon 3단계 + 판별 실험): 발끝 18°·스탠스 28 cm(무릎을 바깥으로 → 고관절 외전 여유), 견갑 하강 6 cm,
-        # 요추 10° 더 굽힘(시작 굴곡 25° = 가동범위 32 %), 정강이 3° 세움. 이게 없으면 시작 자세가 고관절 115°·무릎 111° 로 너무 깊어 20 kg 도 무너짐
-        self.technique = {"front_squat": {"heel": 0.0},
-                          "deadlift_floor": {"girdle_dep": 6.0, "stance": 28.0, "toe": 18.0, "spine": -10.0, "shin": -3.0}}
+        # 동작 키 → 기법 손잡이 값 (technique.py: 스탠스·발 각도·정강이·템포·안장). 기본값과 이유는 technique.DEFAULT_TECH
+        self.technique = {k: dict(v) for k, v in _technique.DEFAULT_TECH.items()}
         self.period_scale = 1.0        # 기법 템포: 1회 시간 배율
         self.lam_da_default = 1e-3     # 근육 활성 매끄러움 (채터링 억제)
         self.effort_adapt = False      # 노력 적응 (실험, 기본 끔): 오차가 커진 뒤 강도를 올리면 이미 늦음 (45 kg 바닥 전환은 0.3 초 안에 무너짐)
@@ -166,11 +162,19 @@ class World:
         self.task_space = True         # 무게중심 높이 과제 공간 추종 (두 발 반복 운동)
         self.foot_cop = True           # 발 반력을 발바닥 모서리 점 힘으로 (압력중심이 발바닥 안)
         self.seat_cop = False          # 안장·의자도 좌골 네 점 힘으로 (실험)
+        self.cable_seat_cop = True     # 케이블 의자(로우·랫 풀다운)는 좌골 네 점이 밀기만 — 6 축 용접이면 계획이 의자를 당기고 비틈
+                                       # (로우 30·50 kg, 랫 풀다운 30·40 kg 반복 수 그대로, 랫 45 kg 1 → 0 회)
         self.bench_cop = True          # 벤치(등·엉덩이) 지지를 밀기만 하는 네 점 힘으로
         self.task_joints = ("knee_angle",)
         # 스쿼트 계열만: 데드리프트(힙힌지)는 무릎으로 높이를 맞추면 오히려 1RM 80 → 70 kg
         self.task_acts = ("squat", "back_squat", "front_squat", "goblet_squat")
         self.task_ff = 0.0
+        # 수평 무게중심 과제: 무게중심(몸)을 목표 자세의 '발 중앙 기준 위치'에 붙잡음 → 바가 발 중앙 위로 수직에 가깝게.
+        # 관절만 따로 추종하면 0.1 초 늦게 따라오는 동안 무게중심이 앞뒤로 흔들리고, 그 가속을 발 마찰(수평 반력)이 내야 해서
+        # 무릎·고관절에 정적 요구보다 큰 토크가 걸렸음 (12-11 조사: 백스쿼트 50 kg 발 수평 반력 ~140 N → 무릎 +30 Nm)
+        # 실험 결과 기본 끔: 백스쿼트 35 kg 4 → 1–3 회 (관절 추종과 싸워 자세 오차 6–8°). 50 kg 은 그대로 2 회
+        self.task_h = False
+        self.task_h_joints = ("ankle_angle", "hip_flexion")
         self._task_z = None
         self._task_v = self._task_vf = self._task_af = 0.0
         # 굴곡-이완: 허리를 깊이 굽히면 인대·흉요근막·디스크가 수동 신전 모멘트를 냄 (지수형, 최대 굴곡 근처 50–80 Nm —
@@ -449,6 +453,8 @@ class World:
         self._task_z = None
         self._task_v = self._task_vf = self._task_af = 0.0
         self.ctrl.task = None
+        self.ctrl.task_h = None
+        self.ctrl.task_h_dofs = np.zeros(0, int)       # 동작마다 보정 관절이 다름
         self.bal_dq[:] = 0
         self.bal_int[:] = 0
         self._prev_comvel = None
@@ -844,7 +850,7 @@ class World:
                         b = self.gm.support_body[s]
                         self.ctrl.unilateral.add(b)
                         self.ctrl.foot_corners[b] = pts
-            elif self.seat_cop and "seat" in self.active_supports:
+            elif (self.seat_cop or (self.cable_seat_cop and getattr(self, "bike", None) is None)) and "seat" in self.active_supports:
                 # 안장·의자: 좌골결절 근처 네 점이 밀기만 (골반 좌표: x 앞, y 위, z 옆) — 6 축 용접이면 계획이 안장을 당기고 비트는 힘을 씀
                 b = self.gm.support_body["seat"]
                 self.ctrl.unilateral.add(b)
@@ -870,6 +876,7 @@ class World:
         self.balance_ratio = {}
         self.grip_load = {}
         self.sup_force_vec = {}
+        self.pedal_force_vec = {}
         if d.nefc == 0:
             return
         eqmask = d.efc_type == mujoco.mjtConstraint.mjCNSTR_EQUALITY
@@ -902,6 +909,15 @@ class World:
                 self.grip_cap[s] = cap
                 self.grip_load[s] = float(np.linalg.norm(f))
             self.support_torque[s] = float(np.linalg.norm(tq[:2]))
+        # 자전거 페달-발 구속 힘 (지지 목록에는 없음): 관절 부하 추정(joints.py)이 다리 관절 아래 외력으로 씀.
+        # 빠뜨리면 무릎·고관절 외력 성분이 '다리 무게뿐'으로 계산됨
+        self.pedal_force_vec = {}
+        if getattr(self, "bike", None) is not None:
+            for sd_ in ("r", "l"):
+                e = self.gm.pedal_eq.get(sd_, -1)
+                rows = np.where(eqmask & (d.efc_id == e))[0] if e >= 0 else []
+                if len(rows) >= 3:
+                    self.pedal_force_vec[self.gm.body("calcn_" + sd_)] = d.efc_force[rows[:3]].copy()
         self._zmp()
 
     def _foot_contact_up(self, s: str) -> float:
@@ -1016,13 +1032,25 @@ class World:
         if (not self.task_space or self.act.key not in self.task_acts or self.act.kind == "skill"
                 or set(self.act.supports) != {"foot_r", "foot_l"} or self.bike is not None):
             c.task = None
+            c.task_h = None
             return
         sd = self.scratch
         sd.qpos[:] = tgt
         mujoco.mj_kinematics(self.m, sd)
         mujoco.mj_comPos(self.m, sd)
         feet = [self.gm.support_body[s] for s in ("foot_r", "foot_l")]
-        z = float(sd.subtree_com[self.gm.root_body][2]) - float(np.mean([sd.xpos[b][2] for b in feet]))
+        # 목표 자세는 루트(골반) 자세를 추종하지 않아 발이 기울어 있을 수 있음 → 목표 자세의 양발 네 점(뒤꿈치·발가락)을
+        # 지금 실제 발 네 점에 강체 정합(Kabsch)해서 목표 무게중심을 옮김 (월드 좌표로 바로 빼면 발 기울기 5° 가 수평 7 cm 오차로 보임)
+        pts = feet + [self.gm.body("toes_r"), self.gm.body("toes_l")]
+        P = np.array([sd.xpos[b] for b in pts]); Q = np.array([self.d.xpos[b] for b in pts])
+        pc, qc = P.mean(0), Q.mean(0)
+        U, _, Vt = np.linalg.svd((P - pc).T @ (Q - qc))
+        Dm = np.diag([1.0, 1.0, np.sign(np.linalg.det(Vt.T @ U.T))])
+        Ra = Vt.T @ Dm @ U.T                       # 목표 자세 발 → 실제 발 회전
+        sup_t = np.mean([self.support_center(s, sd) for s in ("foot_r", "foot_l")], axis=0)
+        com_t = sd.subtree_com[self.gm.root_body]
+        rel = Ra @ (com_t - sup_t)
+        z = float((Ra @ (com_t - np.mean([sd.xpos[b] for b in feet], axis=0)))[2])   # 제어기와 같은 기준 (발 body 원점)
         if self._task_z is None:
             self._task_z, self._task_v = z, 0.0
         v = (z - self._task_z) / max(dt, 1e-6)
@@ -1036,6 +1064,17 @@ class World:
             col = {int(v_): i for i, v_ in enumerate(c.ind)}
             c.task_dofs = np.array([col[d_] for d_ in dofs if d_ in col], int)
         c.task = (z, self._task_vf, self._task_af * self.task_ff, feet)
+        if self.task_h:
+            ref = rel[:2].copy()
+            sup = np.mean([self.support_center(s) for s in ("foot_r", "foot_l")], axis=0)[:2]
+            if not len(c.task_h_dofs):
+                names = [n + s_ for n in self.task_h_joints for s_ in ("_r", "_l")]
+                dofs = [int(self.m.jnt_dofadr[self.jid[n]]) for n in names if n in self.jid]
+                col = {int(v_): i for i, v_ in enumerate(c.ind)}
+                c.task_h_dofs = np.array([col[d_] for d_ in dofs if d_ in col], int)
+            c.task_h = (ref, sup)
+        else:
+            c.task_h = None
 
     def _grind(self, dtgt, v, dt):
         """계획 시계 속도: 움직이는 방향으로 몸이 계획보다 뒤처진 만큼 늦춤 (GRIND_*). 오래 거의 멈추면 실패."""

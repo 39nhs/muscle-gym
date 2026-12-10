@@ -92,6 +92,11 @@ class MuscleController:
         self.task_clip = 30.0             # 보정 관절 가속 상한 rad/s²
         self.task_dofs = np.zeros(0, int)       # 보정을 나눌 독립 좌표 열 (다리·몸통)
         self.task_err = 0.0
+        # 수평 무게중심 과제 (world 가 채움): (목표 무게중심−발 중앙 xy, 지금 발 중앙 xy). None 이면 끔
+        self.task_h = None
+        self.task_h_kp, self.task_h_kd = 40.0, 12.6
+        self.task_h_dofs = np.zeros(0, int)
+        self.task_h_err = np.zeros(2)
         self.mass_reg = False              # 활성 정규화를 근육 질량으로 가중 (실험)
         self.lam_da = 1e-3                # 활성도 변화 벌점 λ(a − a_prev)²: 틱마다 근육이 켜졌다 꺼지는 떨림(채터링) 억제
                                           # 백스쿼트 30 kg: 틱당 |Δa| 3.2e-3 → 0.85e-3 (−73 %), 떨림이 낭비하던 대사 724 → 627 W (−13 %), 자세 오차 +1°
@@ -349,6 +354,22 @@ class MuscleController:
                     dq = np.clip(dq, -self.task_clip, self.task_clip)
                     qd = qd + dq - JW.T @ np.linalg.solve(S, J @ dq)          # 투영 후 무게중심 가속이 정확히 da 만큼 바뀜
                 self.task_err = z_ref - z
+            if self.task_h is not None and len(self.task_h_dofs):
+                ref, sup = self.task_h
+                jc = np.zeros((3, m.nv))
+                mujoco.mj_jacSubtreeCom(m, d, jc, self.gm.root_body)
+                Jh = jc[:2] @ T
+                Jh_eff = Jh - (Jh @ JW.T) @ np.linalg.solve(S, J)
+                xy = d.subtree_com[self.gm.root_body][:2] - sup
+                vxy = jc[:2] @ d.qvel
+                e = ref - xy
+                da = self.task_h_kp * e - self.task_h_kd * vxy
+                G = Jh_eff[:, self.task_h_dofs]
+                sub = G.T @ np.linalg.solve(G @ G.T + self.task_damp * np.eye(2), da)
+                dq = np.zeros_like(qd)
+                dq[self.task_h_dofs] = np.clip(sub, -self.task_clip, self.task_clip)
+                qd = qd + dq - JW.T @ np.linalg.solve(S, J @ dq)
+                self.task_h_err = e
         else:
             bvec = np.zeros(0)
         h = Mr @ qd + cr

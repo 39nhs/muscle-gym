@@ -55,6 +55,15 @@ class Knob:
     step: float
 
 
+# 동작별 기본 기법 (World.technique 의 시작값). 기법 최적화의 기준(손잡이 기본값)도 이 값에서 출발 — 예전엔 손잡이 기본값
+# (견갑 하강 0, 스탠스 = 선 자세 등)이 기준이라 바닥 데드리프트 기준 기법이 20 kg 에서도 무너졌음 (실제 시뮬레이션 기본 기법과 다름)
+# 바닥 데드리프트 (Neon 3단계 + 판별 실험): 발끝 18°·스탠스 28 cm(무릎을 바깥으로 → 고관절 외전 여유), 견갑 하강 6 cm,
+# 요추 10° 더 굽힘(시작 굴곡 25° = 가동범위 32 %), 정강이 3° 세움. 이게 없으면 시작 자세가 고관절 115°·무릎 111° 로 너무 깊어 20 kg 도 무너짐.
+# 프론트 스쿼트는 기본값 그대로라도 기법 경로(발 고정 + 사이 키프레임)를 씀 — 두 장 키프레임 보간으로는 발이 끌려 2회 뒤 균형을 잃음
+DEFAULT_TECH = {"front_squat": {"heel": 0.0},
+                "deadlift_floor": {"girdle_dep": 6.0, "stance": 28.0, "toe": 18.0, "spine": -10.0, "shin": -3.0}}
+
+
 def knobs_for(key: str, geom=(17.0, 5.0), tempo=False, extra=True) -> list:
     """geom = 기본 선 자세의 (뒤꿈치 간격 cm, 발 각도 °) — 기준값.
     tempo = 템포도 손잡이로 (기본 끔): 유지열이 시간에 비례해 '빠를수록 1회당 싸다'가 다른 효과를 덮고, 템포는 보통
@@ -77,6 +86,9 @@ def knobs_for(key: str, geom=(17.0, 5.0), tempo=False, extra=True) -> list:
                 out.append(Knob("girdle_dep", "견갑 하강 (어깨를 내림)", 0.0, 6.0, 0.0, "cm", 2.0))
                 out.append(Knob("girdle_pro", "견갑 전인 (어깨를 앞으로)", 0.0, 6.0, 0.0, "cm", 2.0))
                 out.append(Knob("arm_lead", "어깨 앞뒤 (+ 어깨가 바보다 앞, − 뒤)", -6.0, 8.0, 0.0, "cm", 3.0))
+        for kb in out:
+            if kb.key in DEFAULT_TECH.get(key, {}):
+                kb.base = float(np.clip(DEFAULT_TECH[key][kb.key], kb.lo, kb.hi))
         return out + ([ks[3]] if tempo else [])
     if key == "bike":
         ks = [Knob("saddle", "안장 높이 변화", -4.0, 4.0, 0.0, "cm", 1.5),
@@ -457,7 +469,7 @@ def apply_frames(w, act, tech: dict):
             if b1 and b2 and w.m.body_rootid[b1] == w.m.body_rootid[b2]:
                 worst = min(worst, float(c.dist))
     w.tech_overlap = worst
-    if worst < -0.01:
+    if worst < -0.015:      # 1.5 cm: 팔뚝-허벅지 연조직 눌림 (바닥 데드리프트 기본 기법이 시작에서 1.2 cm — 실제로도 팔이 허벅지 바깥을 스침)
         why.append(f"몸끼리 겹침 {-worst*100:.1f} cm")
     w.tech_infeasible = "; ".join(why)
     w.log(f"기법 적용: 스탠스 {W*100:.0f} cm, 발 각도 {psi:.0f}°, 깊이·균형 잔차 {fit*100:.1f} cm" + (f" — 불가: {w.tech_infeasible}" if why else ""))

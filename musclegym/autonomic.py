@@ -163,7 +163,8 @@ class Autonomic:
         S_t = (0.12 + 0.45 * ex + 0.12 * central + 0.15 * metabo + 0.1 * heat + 0.25 * cold + 0.4 * hypo
                + 0.25 * vol + 0.6 * max(0.0, -baro) + 0.15 * pain + 0.25 * stress + 0.12 * caf + 0.08 * bladder
                + 0.1 * over - 0.07 * sl - 0.05 * digest * (1 - min(1.0, ex)) + 0.3 * hypox + 0.15 * hcap + 0.2 * acid)
-        P_t = (self.P_rest() * (1 - np.clip(demand / 0.55, 0, 1)) * (1 - 0.3 * heat) + 0.35 * max(0.0, baro) - 0.35 * max(0.0, -baro)
+        # 부교감 철회: 대사 요구 + 중추 명령 (힘을 주는 순간 몇 박 안에 심박이 오름 — 대사 입력은 산소 섭취를 따라 느림)
+        P_t = (self.P_rest() * (1 - np.clip(demand / 0.55 + 1.5 * max(0.0, central - 0.1), 0, 1)) * (1 - 0.3 * heat) + 0.35 * max(0.0, baro) - 0.35 * max(0.0, -baro)
                + 0.15 * digest + 0.15 * sl - 0.25 * stress - 0.15 * hypo - 0.1 * pain)
         S_t, P_t = float(np.clip(S_t, 0, 1)), float(np.clip(P_t, 0, 1))
         self.drives = dict(운동=0.45 * ex, 중추명령=0.12 * central, 대사반사=0.15 * metabo, 더위=0.1 * heat, 추위=0.25 * cold,

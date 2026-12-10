@@ -293,8 +293,9 @@ class Equipment:
             c = self.cable
             pr, pl = self._hands(w)
             an = c["anchor"]
-            for p in (pr, pl):
-                scene.capsule(scn, p, an, 0.004, (0.1, 0.1, 0.1, 1))
+            # 물리와 같게 (_cable_dir): 두 손을 잇는 손잡이(바) + 바 가운데에서 도르래까지 줄 하나
+            scene.capsule(scn, pr, pl, 0.014, (0.75, 0.75, 0.8, 1))
+            scene.capsule(scn, 0.5 * (pr + pl), an, 0.004, (0.1, 0.1, 0.1, 1))
             scene.sphere(scn, an, 0.04, (0.6, 0.6, 0.65, 1))
             col = an.copy(); col[2] = 0.0
             top = an.copy(); top[2] = max(an[2], 2.1)

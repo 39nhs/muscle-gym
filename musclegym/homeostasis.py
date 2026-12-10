@@ -120,6 +120,7 @@ class Homeostasis:
         self.o2_debt = 0.0        # L
         self.aero_stim = 0.0
         self.demand = 0.0
+        self.demand_s = 0.0      # 산소 섭취 동역학을 거친 요구 (교감 '운동' 입력)
         # 혈류
         # 뇌
         self.head_acc_g = 0.0
@@ -711,6 +712,10 @@ class Homeostasis:
         vo2_abs = self.vo2max_eff() * self.mass / 1000                 # L/min
         vo2 = 0.25 + power_W / 348
         self.demand = (vo2 - 0.25) / max(vo2_abs - 0.25, 0.1)
+        # 교감의 대사 입력은 산소 섭취(VO2)를 따라감: 운동 시작·변화 뒤 2상 시상수 ~30 s (Whipp 1982; Poole & Jones 2012).
+        # 순간 대사(제어기가 실패하며 동시수축하는 0.5 초의 2–4 kW 급등 포함)를 바로 넣으면 컬 세트에서 심박이 155 까지 튐.
+        # 심박의 빠른 첫 상승은 중추 명령에 의한 부교감 철회(autonomic central)로 남음
+        self.demand_s += (self.demand - self.demand_s) * (1 - np.exp(-dt / 30.0))
         if self.demand > 1:
             self.o2_debt += (vo2 - vo2_abs) * dt / 60
         else:
@@ -723,7 +728,7 @@ class Homeostasis:
         # 연료 산화에는 유산소(산화) 몫만 — PCr·해당은 산화가 아님 (해당 젖산은 나중에 산화·재합성)
         self.met.step(dt, E_kcal_h=self.phys.bmr() / 24 + self.tef_W * 0.86, exercise_W=max(0.0, self.energy.ox - 100.0),
                       demand=self.demand)
-        self.ans.step(dt, demand=self.demand, central=float(top.mean()), metabo=metabo, perf=perf,
+        self.ans.step(dt, demand=self.demand_s, central=float(top.mean()), metabo=metabo, perf=perf,
                       carotid=self.circ.beat["carotid"], power_W=power_W, clock_h=ph.clock_h, fatigue=float(ph.fatigue.mean()))
         self.hr += (self.ans.hr_target - self.hr) * (1 - np.exp(-dt / 2.0))
         hrr = (self.hr - self.hr_rest()) / max(self.hr_max() - self.hr_rest(), 1)
@@ -826,6 +831,7 @@ class Homeostasis:
                 if self.nausea > 1.0:
                     self.vomit("배부른 채 달리기")
         self.demand = 0.0
+        self.demand_s = 0.0
         self.air_speed = 0.3
         self.exercise_kcal_day += kcal
         self.aero_stim += dt_h * max(0, intensity - 0.6) * 1.0 + dt_h * 0.2

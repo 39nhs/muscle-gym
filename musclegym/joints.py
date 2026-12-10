@@ -150,6 +150,7 @@ class JointHealth:
         # (MuJoCo 내부 상호작용력은 무릎 슬개골 결합 등 등식 구속의 내력이 섞여 쓰지 않음)
         g = m.opt.gravity
         forces = [(world.gm.support_body[s], f) for s, f in getattr(world, "sup_force_vec", {}).items()]
+        forces += list(getattr(world, "pedal_force_vec", {}).items())      # 자전거 페달 (body id → 힘)
         f6 = np.zeros(6)
         for i in range(d.ncon):                                   # 바닥·소품 접촉
             c = d.contact[i]
