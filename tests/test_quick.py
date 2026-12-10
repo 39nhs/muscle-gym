@@ -99,11 +99,11 @@ class QuickTests(unittest.TestCase):
         mid[3:7] /= np.linalg.norm(mid[3:7])
         w.frames_q = [f0, mid, f1]
         T = w.act.period * w.period_scale / w.tempo
-        w.t_act = 0.0
+        w.t_plan = 0.0                  # 목표는 계획 시계를 따름 (근력이 모자라면 느려짐)
         np.testing.assert_allclose(w._target(), f0, atol=1e-9)
-        w.t_act = 0.5 * T
+        w.t_plan = 0.5 * T
         np.testing.assert_allclose(w._target(), f1, atol=1e-9)
-        w.t_act = 0.0
+        w.t_plan = 0.0
         w._ref_derivs()
         self.assertLess(float(np.abs(w.ctrl.qvel_ref).max()), 1e-6)
         w.start("squat")

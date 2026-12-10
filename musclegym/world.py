@@ -53,6 +53,13 @@ def _dist_to_hull(p: np.ndarray, pts: np.ndarray) -> float:
 
 HIP_PASSIVE_A, HIP_PASSIVE_B = 13.5, 2.0   # 고관절 깊은 굴곡 끝범위 수동 모멘트 (_apply_hip_passive)
 GRIP_LOCK_K = 100.0   # 봉이 전완 회전을 붙잡는 회전 강성 Nm/rad (근육 회전 모멘트 ~5 Nm → ~3°)
+# 계획 시계 (버티며 느려지기): 몸이 계획보다 반복 진행도 GRIND_LAG[0] 이상 뒤처지면 계획을 늦추고 GRIND_LAG[1] 에서 최저 GRIND_RMIN 배속.
+# 사람은 무거우면 동작이 느려지며 끝까지 밀어 올림(속도 기반 1RM 의 근거) — 시계가 고정이면 뒤처진 만큼 목표가 앞서가 가속 요구가 폭주해 무너짐
+# (백스쿼트 50 kg: 바닥 정적 요구는 무릎 근력의 81 % 인데 전환에서 요구가 근력을 넘어 0 회). STALL_T 초 넘게 거의 멈춰 있으면 실패.
+GRIND_LAG = (0.10, 0.25)
+GRIND_RMIN = 0.2
+GRIND_DEF = (10.0, 50.0)    # 움직이는 관절 토크 결손 Nm: 이 범위에서 계획을 늦춤
+STALL_T = 3.0
 GRIP_I0 = 0.003    # 전완+손의 회내·회외 축 회전 관성 kg·m² (대략; 회전 반력 임계 감쇠 계산용)
 
 
@@ -137,6 +144,13 @@ class World:
         self.breath_on = True          # 호흡: 횡격막이 장기를 밀어 무게중심 미세 이동
         self._trem_rng = np.random.default_rng(7)
         self.tempo = 1.0
+        self.grind = True              # 계획 시계 (GRIND_*)
+        # 검증한 스쿼트 계열만. 오버헤드 프레스는 맨 위(어깨 들어올림 끝 범위 — 어깨뼈가 팔 올림에 고정 비율로 묶인 모델 한계)에서
+        # 느려지면 목표가 잠금 자세에 머무는 동안 팔이 내려와 1회 뒤 멈춤 (시계 고정이면 3회)
+        self.grind_acts = ("squat", "back_squat", "front_squat", "goblet_squat")
+        self.t_plan = 0.0
+        self.plan_rate = 1.0
+        self._stall_t = 0.0
         # 동작 키 → 기법 손잡이 값 (technique.py: 스탠스·발 각도·정강이·템포·안장). 프론트 스쿼트는 기본값 그대로라도 기법 경로(발 고정 +
         # 사이 키프레임)를 씀 — 원래 두 장 키프레임 보간으로는 발이 끌려 2회 뒤 균형을 잃음
         # 바닥 데드리프트 기본 기법 (Neon 3단계 + 판별 실험): 발끝 18°·스탠스 28 cm(무릎을 바깥으로 → 고관절 외전 여유), 견갑 하강 6 cm,
@@ -201,6 +215,7 @@ class World:
         self.active_supports: list[str] = []
         self.frames_q: list[np.ndarray] = []
         self.driven_q = np.array([], dtype=int)
+        self.driven_v = np.array([], dtype=int)
         self.balance_offset = np.zeros(3)
         self.bal_dq = np.zeros(m.nq)
         self.bal_int = np.zeros(2)
@@ -256,12 +271,15 @@ class World:
         self.frames_q = [self.pose_qpos(f) for f in act.frames]
         # 자세에서 지정된(구동) 관절 → 판정용
         driven = set()
+        driven_v = set()
         for f in act.frames:
             for name in expand(f):
                 j = self.jid.get(name) or (self.jid.get(name[:-2]) if name.endswith("_r") else None)
                 if j is not None and int(m.jnt_dofadr[j]) not in self.light_dofs:  # 손·손가락은 판정 제외
                     driven.add(int(m.jnt_qposadr[j]))
+                    driven_v.add(int(m.jnt_dofadr[j]))
         self.driven_q = np.array(sorted(driven), dtype=int)
+        self.driven_v = np.array(sorted(driven_v), dtype=int)
         # 지지점이 한 종류(손만/발만)인 동작은 키프레임을 미리 균형 잡는다:
         #   바닥 = 무게중심을 손/발 위로, 매달리기 = 무게중심을 봉 바로 아래로 (설계된 몸 방향 그대로)
         kinds = {s[:4] for s in act.supports}
@@ -415,6 +433,9 @@ class World:
         mujoco.mj_forward(m, d)
         self._build_props()
         self.t_act = 0.0
+        self.t_plan = 0.0
+        self.plan_rate = 1.0
+        self._stall_t = 0.0
         self.reps = 0
         self.rep_state = 0
         self.hold_time = 0.0
@@ -557,7 +578,7 @@ class World:
             return self.bike.target(self, self.t_act)
         if self.act.kind == "skill" or len(fq) == 1:
             return fq[0]
-        ph = (self.t_act * self.tempo / (self.act.period * self.period_scale)) % 1.0
+        ph = self._plan_phase()
         n = len(fq)
         # 0→n-1→0 왕복: 전체 동작에 코사인 가감속 1번 + 키프레임 사이 선형 (중간 키프레임에서 멈칫하지 않게)
         u = 1 - abs(1 - 2 * ph)       # 0..1..0
@@ -580,6 +601,9 @@ class World:
         q[3:7] /= np.linalg.norm(q[3:7])
         return q
 
+    def _plan_phase(self) -> float:
+        return (self.t_plan * self.tempo / (self.act.period * self.period_scale)) % 1.0
+
     def _ref_derivs(self):
         """기준 궤적의 관절 속도·가속도 (중심 차분) → 제어기 피드포워드."""
         c = self.ctrl
@@ -595,17 +619,18 @@ class World:
             c.qacc_ref[c.hs_v] = aq[c.hs_q]
             return
         h = 0.02
-        t0 = self.t_act
+        t0 = self.t_plan
         q0 = self._target()
-        self.t_act = t0 + h
+        self.t_plan = t0 + h
         qp = self._target()
-        self.t_act = t0 - h                 # 위상은 주기 (0→끝→0 왕복이 t=0 에서 대칭) → 음수도 그대로. 0 에서 자르면 t=0 의 속도·가속도가 틀림
+        self.t_plan = t0 - h                # 위상은 주기 (0→끝→0 왕복이 t=0 에서 대칭) → 음수도 그대로. 0 에서 자르면 t=0 의 속도·가속도가 틀림
         qm = self._target()
-        self.t_act = t0
+        self.t_plan = t0
+        r = self.plan_rate                  # 계획 시계가 느려지면 실제 시간 기준 속도·가속도도 그만큼 작음
         c.qvel_ref[:] = 0.0
         c.qacc_ref[:] = 0.0
-        c.qvel_ref[c.hs_v] = (qp[c.hs_q] - qm[c.hs_q]) / (2 * h)
-        c.qacc_ref[c.hs_v] = (qp[c.hs_q] - 2 * q0[c.hs_q] + qm[c.hs_q]) / (h * h)
+        c.qvel_ref[c.hs_v] = (qp[c.hs_q] - qm[c.hs_q]) / (2 * h) * r
+        c.qacc_ref[c.hs_v] = (qp[c.hs_q] - 2 * q0[c.hs_q] + qm[c.hs_q]) / (h * h) * r * r
 
     def _stand_solve(self, act):
         """두 발로 선 동작의 키프레임 보정 (자세 정의는 골반을 세운 채 관절각만 적으므로 그대로 쓰면
@@ -973,6 +998,7 @@ class World:
                     b = self.frames_q[-1][self.driven_q]
                 v = b - a
                 self.progress = float(np.clip((q[self.driven_q] - a) @ v / max(v @ v, 1e-9), -0.2, 1.2))
+                self._grind(tgt[self.driven_q] - a, v, dt)
                 if self.rep_state == 0 and self.progress > 0.8 and balance_ok:
                     self.rep_state = 1
                 elif self.rep_state == 1 and self.progress < 0.2:
@@ -1010,6 +1036,31 @@ class World:
             col = {int(v_): i for i, v_ in enumerate(c.ind)}
             c.task_dofs = np.array([col[d_] for d_ in dofs if d_ in col], int)
         c.task = (z, self._task_vf, self._task_af * self.task_ff, feet)
+
+    def _grind(self, dtgt, v, dt):
+        """계획 시계 속도: 움직이는 방향으로 몸이 계획보다 뒤처진 만큼 늦춤 (GRIND_*). 오래 거의 멈추면 실패."""
+        if (not self.grind or self.act.key not in self.grind_acts or self.bike is not None
+                or self.pose_override is not None or self.gave_up):
+            self.plan_rate = 1.0
+            return
+        p_plan = float(dtgt @ v / max(v @ v, 1e-9))
+        out = self._plan_phase() < 0.5                       # 앞 절반: 진행도 증가 (0 → 끝), 뒤 절반: 감소
+        lag = (p_plan - self.progress) if out else (self.progress - p_plan)
+        x = float(np.clip((lag - GRIND_LAG[0]) / (GRIND_LAG[1] - GRIND_LAG[0]), 0.0, 1.0))
+        # 근력 부족: 움직이는 관절에서 제어기가 필요한 토크를 다 못 냄 (결손) → 사람처럼 느려짐 (힘-속도)
+        if len(self.driven_v):
+            dd = float(np.max(np.abs(self.ctrl.deficit[self.driven_v])))
+            x = max(x, float(np.clip((dd - GRIND_DEF[0]) / (GRIND_DEF[1] - GRIND_DEF[0]), 0.0, 1.0)))
+        r = 1.0 - (1.0 - GRIND_RMIN) * x
+        self.plan_rate += (r - self.plan_rate) * min(1.0, dt / 0.1)
+        if self.plan_rate < 0.35 and self.t_act > 1.0 and not self.phys.god_mode:
+            self._stall_t += dt
+            if self._stall_t > STALL_T and not self.result:
+                self.gave_up = True
+                self.result = "실패 (끝까지 못 올림)"
+                self.log("버티다 멈춤 — 끝까지 올리지 못해 세트 실패")
+        else:
+            self._stall_t = max(0.0, self._stall_t - dt)
 
     def _collapse_check(self, dt):
         """넘어짐·자세 붕괴 감지: 균형(ZMP)이 지지면 밖으로 크게(2.5배) 나가거나 자세 오차가 60° 넘는 상태가 1초 이상이면
@@ -1230,6 +1281,7 @@ class World:
                     mid = self.gm.support_mocap[s]
                     d.mocap_pos[mid][:2] = d.xpos[self.gm.support_body[s]][:2]
             self.t_act += m.opt.timestep
+            self.t_plan += m.opt.timestep * self.plan_rate
         if not np.all(np.isfinite(d.qpos)):
             self.log("수치 발산! 리셋")
             self.start(self.act.key)

@@ -172,19 +172,25 @@ class Equipment:
             return []
         m = max(self.cable_kg, 0.5)
         g = 9.81 * w.gravity_scale
-        pr, pl = self._hands(w)
+        u = self._cable_dir(w)
         out = []
-        for i, (b, p) in enumerate(zip(bs, (pr, pl))):
-            vec = c["anchor"] - p
-            u = vec / max(np.linalg.norm(vec), 1e-6)
+        for i, b in enumerate(bs):
             f = 0.5 * m * g * u
             d.xfrc_applied[b, :3] += f
             self._cab_applied[i] = f
             out.append((b, 0.5 * m * np.outer(u, u)))
         return out
 
+    def _cable_dir(self, w):
+        """줄 방향 (바 가운데 → 도르래). 바·손잡이는 단단한 막대라 줄이 가운데를 당기고 두 손에는 같은 방향의 힘이 반씩 걸린다.
+        (손마다 도르래를 향하게 하면 V 자 줄 두 개를 따로 잡은 셈 — 넓게 잡은 랫 풀다운에서 양손이 안쪽으로 끌려 팔꿈치를 굽히는
+        가짜 토크가 생겨 30 kg 에서 삼두 한계의 1.6 배가 필요했다)"""
+        pr, pl = self._hands(w)
+        vec = self.cable["anchor"] - 0.5 * (pr + pl)
+        return vec / max(np.linalg.norm(vec), 1e-6)
+
     def cable_apply(self, w):
-        """손 두 개에 장력 반씩 (손 → 도르래). 직전에 넣은 힘을 빼고 새 힘을 넣음 (다른 외력 보존)."""
+        """손 두 개에 장력 반씩 (줄 방향 = 바 가운데 → 도르래). 직전에 넣은 힘을 빼고 새 힘을 넣음 (다른 외력 보존)."""
         d = w.d
         bs = (w.gm.body("thirdmc_r"), w.gm.body("thirdmc_l"))
         if not hasattr(self, "_cab_applied"):
@@ -195,10 +201,9 @@ class Equipment:
         c = self.cable
         if c is None or self.dropped or self.cable_T <= 0:
             return
-        pr, pl = self._hands(w)
-        for i, (b, p) in enumerate(zip(bs, (pr, pl))):
-            vec = c["anchor"] - p
-            f = 0.5 * self.cable_T * vec / max(np.linalg.norm(vec), 1e-6)
+        u = self._cable_dir(w)
+        for i, b in enumerate(bs):
+            f = 0.5 * self.cable_T * u
             d.xfrc_applied[b, :3] += f
             self._cab_applied[i] = f
 

@@ -245,7 +245,8 @@ ACTIVITIES = [
     Activity("bench_press", "바벨 벤치프레스", "exercise", ("back", "seat"), "bench", [BENCH_TOP, *BENCH_MID, BENCH_BOT], 3.0,
              soft=("shoulder_rot", "wrist", "wrist_dev", "pro_sup"), desc="대흉근·전면 삼각근·삼두 (벤치에 누워 바를 가슴까지, 발은 바닥 접촉)", stars=2, equip="hands", mvt=0.17, clearance=0.0),
     Activity("cable_pushdown", "케이블 푸시다운", "exercise", ("foot_r", "foot_l"), "floor", [PD_TOP, PD_BOT], 2.8,
-             soft=("shoulder_rot", "wrist", "wrist_dev", "pro_sup"), desc="삼두 (높은 도르래, 위팔 고정)", stars=1, equip="cable",
+             # 어깨 회전은 순응 목록에서 뺌: 순응(kp 40)이면 위팔 회전이 90° 넘게 흘러 20 kg 에서 무너짐 (정적 필요는 어깨 신전 근력의 30 %)
+             soft=("wrist", "wrist_dev", "pro_sup"), desc="삼두 (높은 도르래, 위팔 고정)", stars=1, equip="cable",
              mvt=0.25, cable=(0.0, -0.12, 0.90)),
     Activity("lat_pulldown", "랫 풀다운", "exercise", ("seat",), "seat", [LP_TOP, LP_BOT], 3.2,
              soft=("shoulder_rot", "wrist", "wrist_dev", "pro_sup", "ankle"), desc="광배근·이두 (앉아서 머리 위 도르래)", stars=1,

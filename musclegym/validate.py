@@ -148,7 +148,7 @@ def _checks():
         "back_squat": (_set, dict(key="back_squat", kg=30.0), [
             ("백스쿼트 30 kg 반복", lambda r: r["reps"], (3, 4), "회", "비훈련 남성 1RM ~체중", False)]),
         "back_squat_heavy": (_set, dict(key="back_squat", kg=50.0), [
-            ("백스쿼트 50 kg 반복 (무거운 무게)", lambda r: r["reps"], (2, 4), "회", "비훈련 남성 1RM 60–85 kg → 50 kg 여러 회 가능. 모델: 바닥 무릎 요구가 최대의 81 % (정적 1RM ~62 kg), 무릎에 쏠린 자세라 동적으로 먼저 무너짐", True)]),
+            ("백스쿼트 50 kg 반복 (무거운 무게)", lambda r: r["reps"], (2, 4), "회", "비훈련 남성 1RM 60–85 kg → 50 kg 여러 회 가능. 바닥 무릎 요구가 최대의 81 % → 힘이 모자라면 느려지며(계획 시계) 2회, 3회째 피로로 엉덩이가 먼저 솟아 무너짐", False)]),
         "deadlift": (_set, dict(key="deadlift", kg=40.0), [
             ("데드리프트 40 kg 반복", lambda r: r["reps"], (3, 4), "회", "", False)]),
         "deadlift_floor": (_set, dict(key="deadlift_floor", kg=20.0, T=14.0), [

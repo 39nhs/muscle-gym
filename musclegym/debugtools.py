@@ -61,7 +61,8 @@ def snapshot(world) -> dict:
     d = world.d
     return dict(qpos=d.qpos.copy(), qvel=d.qvel.copy(), act=d.act.copy(), time=d.time,
                 mocap_pos=d.mocap_pos.copy(), mocap_quat=d.mocap_quat.copy(), eq_active=d.eq_active.copy(),
-                act_key=world.act.key, supports=list(world.active_supports), t_act=world.t_act)
+                act_key=world.act.key, supports=list(world.active_supports), t_act=world.t_act,
+                t_plan=world.t_plan, plan_rate=world.plan_rate)
 
 
 def restore(world, snap: dict):
@@ -73,6 +74,8 @@ def restore(world, snap: dict):
     world.active_supports = list(snap["supports"])
     world._sync_supports()
     world.t_act = snap["t_act"]
+    world.t_plan = snap.get("t_plan", snap["t_act"])
+    world.plan_rate = snap.get("plan_rate", 1.0)
     mujoco.mj_forward(world.m, d)
 
 
