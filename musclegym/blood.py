@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .fastmath import clip as _clip
+
 DISEASE_PRESETS = {
     "건강": dict(insulin_sens=1.0, beta_cell=1.0, liver_fat=3.0, art_stiff=0.0, htn=0.0, iron_store=800.0, uric_gene=1.0, rbc=1.0),
     "인슐린 저항성 (당뇨 전단계)": dict(insulin_sens=0.55, beta_cell=0.85, liver_fat=8.0),
@@ -137,7 +139,7 @@ class Blood:
         """적혈구 질량 ÷ 혈액량 (탈수 → 농축)."""
         h = self.h
         bv = h.blood_kg() / max(0.075 * h.body.lean_kg(), 1e-3)
-        return float(np.clip(getattr(self, "hct_ref", 0.45) * self.rbc / max(bv, 0.5) * (1 if bv > 0 else 1), 0.15, 0.7))   # 여성 기준 0.40
+        return float(_clip(getattr(self, "hct_ref", 0.45) * self.rbc / max(bv, 0.5) * (1 if bv > 0 else 1), 0.15, 0.7))   # 여성 기준 0.40
 
     def hb(self):
         return self.hct() * 33.0
@@ -161,7 +163,7 @@ class Blood:
         return 0.35 * self.exo_rate                                   # 기저 1 U/h ≈ 공복 인슐린 수준
 
     def acid(self):
-        return float(np.clip((7.38 - self.ph()) / 0.3, 0, 1))
+        return float(_clip((7.38 - self.ph()) / 0.3, 0, 1))
 
     def a1c_from_glucose(self, g_mmol):
         return (g_mmol * 18.0 + 46.7) / 28.7
@@ -175,7 +177,7 @@ class Blood:
             vco2_ml_min = 0.85 * vo2_ml_min
         K0 = self.patm() - 47.0
         # 대사성 산증이면 호흡 보상 목표 PaCO2 = 1.5×HCO3 + 8 (Winter 공식, Albert 1967)
-        target_co2 = float(np.clip(1.5 * self.hco3() + 8.0, 15.0, 40.0))
+        target_co2 = float(_clip(1.5 * self.hco3() + 8.0, 15.0, 40.0))
         ve_metab = K0 * vco2_ml_min / 1000 / target_co2 + rr * 0.18
         # 화학 반사 (절대량): 고탄산 ~1.5 L/min/mmHg (Kawakami 1981 ~1.2),  저산소 Weil 곡선 ΔVE = A/(PaO2−32) (A≈150)
         hcvr = 1.5 * max(0.0, self.PaCO2 - target_co2)
@@ -212,8 +214,8 @@ class Blood:
         # CO2 저장: 처음엔 폐·혈액만 (첫 1분 ~12 mmHg 상승), 이후 조직 저장이 같이 → ~3.4 mmHg/min (Stock 1989)
         cap_co2 = 3.0 / K + 0.008 + 0.05 * min(1.0, self.hold_s / 60.0)
         dPACO2 = (vco2 - self.VA * self.PACO2 / K) / 60 / cap_co2
-        self.PAO2 = float(np.clip(self.PAO2 + dPAO2 * dt, 5, self.pio2()))
-        self.PACO2 = float(np.clip(self.PACO2 + dPACO2 * dt, 8, 120))
+        self.PAO2 = float(_clip(self.PAO2 + dPAO2 * dt, 5, self.pio2()))
+        self.PACO2 = float(_clip(self.PACO2 + dPACO2 * dt, 8, 120))
         aa = 5 + 20 * min(1.0, vo2 / 4)                                    # A-a 차이: 안정 5–10, 최대 운동 ~25 mmHg
         self.PaO2 = max(5.0, self.PAO2 - aa)
         self.PaCO2 = self.PACO2
@@ -224,12 +226,12 @@ class Blood:
         K = self.patm() - 47.0
         vo2 = vo2_ml_min / 1000
         # 실시간과 같은 원리: CO2 생산을 목표 PaCO2(산증이면 Winter 공식)로 유지 + 저산소 반응
-        target_co2 = float(np.clip(1.5 * self.hco3() + 8.0, 15.0, 40.0))
+        target_co2 = float(_clip(1.5 * self.hco3() + 8.0, 15.0, 40.0))
         hvr = (150.0 / max(self.PaO2 - 32.0, 1.0) - 150.0 / 68.0) * (1 + self.acclim) if self.PaO2 < 100 else 0.0
         self.VA = max(0.5, K * 0.85 * vo2 / target_co2 + max(0.0, hvr) * 0.7)
         self.VE = self.VA + rr * 0.18
-        self.PACO2 = float(np.clip(K * 0.85 * vo2 / self.VA, 10, 90))
-        self.PAO2 = float(np.clip(self.pio2() - K * vo2 / self.VA, 15, self.pio2()))
+        self.PACO2 = float(_clip(K * 0.85 * vo2 / self.VA, 10, 90))
+        self.PAO2 = float(_clip(self.pio2() - K * vo2 / self.VA, 15, self.pio2()))
         self.PaO2 = max(10.0, self.PAO2 - 5 - 10 * min(1.0, vo2 / 3))
         self.PaCO2 = self.PACO2
         self.SaO2 = float(p_sat_o2(self.PaO2, self.ph(), temp, self.PaCO2))
@@ -257,11 +259,11 @@ class Blood:
             brain_do2 = 12.5 * self.cao2() / 100 * (1 + 1.5 * max(0.0, 0.9 - self.SaO2))
         sjv = self.SaO2 * max(0.0, 1 - brain_vo2 / max(brain_do2, 1e-6))
         self.sjvo2 = sjv
-        target = float(np.clip(sjv / 0.65, 0, 1.3))
+        target = float(_clip(sjv / 0.65, 0, 1.3))
         self.brain_o2 += (target - self.brain_o2) * (1 - np.exp(-dt / 5.5))   # 뇌 산소 완충 ~6초 (Whinnery G-LOC 기능 완충)
-        vis_t = float(np.clip((eye_pressure - 18) / 35, 0, 1)) * float(np.clip((self.SaO2 - 0.6) / 0.25, 0, 1)) \
-            if eye_pressure is not None else float(np.clip((self.SaO2 - 0.6) / 0.25, 0, 1))
-        vis_t = min(vis_t, float(np.clip((self.brain_o2 - 0.3) / 0.4, 0, 1)))
+        vis_t = float(_clip((eye_pressure - 18) / 35, 0, 1)) * float(_clip((self.SaO2 - 0.6) / 0.25, 0, 1)) \
+            if eye_pressure is not None else float(_clip((self.SaO2 - 0.6) / 0.25, 0, 1))
+        vis_t = min(vis_t, float(_clip((self.brain_o2 - 0.3) / 0.4, 0, 1)))
         self.vision += (vis_t - self.vision) * (1 - np.exp(-dt / 1.5))
         causes = []
         if self.brain_o2 < 0.42:
@@ -299,10 +301,10 @@ class Blood:
         dt_h = dt / 3600
         vd = 0.5 * 0.6 * h.mass                                  # 젖산 분포 부피 L
         # 혈중 젖산 제거: 안정 회복 반감기 15–25분, 가벼운 활동(역치 근처) 회복 6–12분 (Freund 1981, Menzies 2010)
-        clear = (self.lactate - 0.8) * (1 / 1500 + 1 / 1300 * float(np.clip(1 - abs(demand - 0.45) / 0.45, 0, 1)))
-        self.lactate = float(np.clip(self.lactate + (lac_prod_mmol_s / vd - clear) * dt, 0.5, 30))
+        clear = (self.lactate - 0.8) * (1 / 1500 + 1 / 1300 * float(_clip(1 - abs(demand - 0.45) / 0.45, 0, 1)))
+        self.lactate = float(_clip(self.lactate + (lac_prod_mmol_s / vd - clear) * dt, 0.5, 30))
         # 칼륨: 운동 강도에 따라 근육에서 유출, 인슐린·아드레날린이 세포 안으로
-        k_t = 4.2 + 1.8 * float(np.clip(demand, 0, 1.3)) - 0.4 * max(0.0, insulin - 1) - 0.3 * max(0.0, adr - 0.5) \
+        k_t = 4.2 + 1.8 * float(_clip(demand, 0, 1.3)) - 0.4 * max(0.0, insulin - 1) - 0.3 * max(0.0, adr - 0.5) \
             + 1.0 * self.acid()
         self.K += (k_t - self.K) * (1 - np.exp(-dt / 40))
         # 나트륨: 땀(45 mmol/L)으로 잃고, 물만 마시면 희석.  신장이 수 시간에 걸쳐 조절
@@ -315,18 +317,18 @@ class Blood:
         self.bac = max(0.0, self.bac - 0.11 * h.mass * dt_h)            # 제거 ~0.017 %/h (Widmark 평균 0.018, 법의학 0.017–0.020)
         # 케톤·유리지방산
         # 간 글리코겐이 바닥나면 말로닐-CoA ↓ → CPT1 이 풀려 지방산이 케톤 쪽으로 (McGarry & Foster 1980). 예전 ×1.5 에선 단식 48 h 0.7 mmol/L
-        low_ins = float(np.clip(1 - insulin / 0.6, 0, 1))
+        low_ins = float(_clip(1 - insulin / 0.6, 0, 1))
         # 유리지방산은 지방 분해 속도로 metabolism.py 가 정함
         # 케톤 생성: 인슐린↓ + 유리지방산↑ (간 글리코겐이 적으면 더). 이용(뇌·근육)은 ~2 mmol/L 근처에서 포화 → 인슐린이 없으면 쌓임
         # 공복 24h 0.2–0.5, 48h 1–2 mmol/L (Cahill 2006), 제1형 인슐린 중단 시 12–24h 에 케톤산증
         keto_prod = 0.08 * self.ffa ** 2 * low_ins ** 1.5 * (1 + KETO_GLY * (1 - min(1.0, liver_gly / 110))) * (1 + 0.3 * self.bac_pct() * 10)
         keto_clear = (0.03 + 0.1 * min(1.0, demand)) * min(self.ketone, 2.0)
-        self.ketone = float(np.clip(self.ketone + (keto_prod - keto_clear) * dt / 60, 0.02, 25))
+        self.ketone = float(_clip(self.ketone + (keto_prod - keto_clear) * dt / 60, 0.02, 25))
         # 중성지방: 식사 지방(유미미립자) + 과당·간 지방 VLDL, 지단백 분해효소(인슐린·운동)로 제거
         fat_in = h.fat_abs_rate_g_h                               # g/h
         tg_t = 60 + 1.5 * self.liver_fat + 25 * (1 - self.insulin_sens) + 10 * h.fructose_abs_rate_g_h
         tg_clear = (1 + 0.5 * min(1.0, demand)) * (self.tg - tg_t) / 3.0
-        self.tg = float(np.clip(self.tg + (fat_in * 3.0 - tg_clear) * dt_h, 30, 3000))
+        self.tg = float(_clip(self.tg + (fat_in * 3.0 - tg_clear) * dt_h, 30, 3000))
         # BUN, CK
         bun_t = 8 + 0.07 * h.protein_abs_24h + 0.8 * max(0.0, h.dehydration_pct())
         self.bun += (bun_t - self.bun) * (1 - np.exp(-dt_h / 12))
@@ -351,13 +353,13 @@ class Blood:
         # HbA1c: 적혈구 수명 → 혈당 평균을 ~2개월에 걸쳐 반영
         self.a1c += (self.a1c_from_glucose(self.glucose_ema) - self.a1c) * (1 - np.exp(-k / (24 * 60)))
         self.exercise_ema += (exercise_kcal_day - self.exercise_ema) * (1 - np.exp(-k / (24 * 14)))
-        fit = float(np.clip(self.exercise_ema / 400, 0, 1.5))
+        fit = float(_clip(self.exercise_ema / 400, 0, 1.5))
         # 간 지방: 열량 과잉·과당·알코올 ↑, 적자·운동 ↓
-        lf_t = float(np.clip(3 + 0.006 * max(0.0, energy_balance) + 0.08 * h.fructose_24h + 0.1 * h.ethanol_24h
+        lf_t = float(_clip(3 + 0.006 * max(0.0, energy_balance) + 0.08 * h.fructose_24h + 0.1 * h.ethanol_24h
                              + 0.4 * max(0.0, fat_pct - 20) - 2 * fit, 1, 40))
         self.liver_fat += (lf_t - self.liver_fat) * (1 - np.exp(-k / (24 * 21)))
         # 인슐린 감수성
-        is_t = float(np.clip((1 - 0.025 * max(0.0, fat_pct - 18)) * (1 - 0.012 * max(0.0, self.liver_fat - 5))
+        is_t = float(_clip((1 - 0.025 * max(0.0, fat_pct - 18)) * (1 - 0.012 * max(0.0, self.liver_fat - 5))
                              * (1 + 0.25 * fit) * (1 - 0.04 * max(0.0, sleep_debt - 2)) * (1 - 0.15 * max(0.0, cortisol - 1.2)),
                              0.15, 1.4))
         self.insulin_sens += (is_t - self.insulin_sens) * (1 - np.exp(-k / (24 * 30)))
@@ -365,12 +367,12 @@ class Blood:
         if self.preset != "제1형 당뇨병 (인슐린 주사 필요)":
             tox = max(0.0, self.glucose_ema - 7.0) * 0.02 + max(0.0, self.liver_fat - 10) * 0.002
             rec = 0.004 * max(0.0, 1 - self.beta_cell) * (1 if self.glucose_ema < 6.5 and self.liver_fat < 8 else 0)
-            self.beta_cell = float(np.clip(self.beta_cell + (rec - tox * self.beta_cell) * k / 24, 0.05, 1.0))
+            self.beta_cell = float(_clip(self.beta_cell + (rec - tox * self.beta_cell) * k / 24, 0.05, 1.0))
         # 혈압·혈관
-        htn_t = float(np.clip(0.03 * max(0.0, fat_pct - 22) + 0.04 * max(0.0, self.salt_g_day - 6) + 0.05 * max(0.0, sleep_debt - 2)
+        htn_t = float(_clip(0.03 * max(0.0, fat_pct - 22) + 0.04 * max(0.0, self.salt_g_day - 6) + 0.05 * max(0.0, sleep_debt - 2)
                               + 0.3 * max(0.0, cortisol - 1.2) - 0.2 * fit + 0.01 * max(0.0, age - 40), 0, 2))
         self.htn += (htn_t - self.htn) * (1 - np.exp(-k / (24 * 60)))
-        st_t = float(np.clip(0.012 * max(0.0, age - 30) + 0.3 * self.htn + 0.2 * max(0.0, self.a1c - 6.5), 0, 2))
+        st_t = float(_clip(0.012 * max(0.0, age - 30) + 0.3 * self.htn + 0.2 * max(0.0, self.a1c - 6.5), 0, 2))
         self.art_stiff += (st_t - self.art_stiff) * (1 - np.exp(-k / (24 * 180)))
         # 지질
         # 포화지방 에너지 1%당 LDL +2 mg/dL (Mensink 2016, WHO) — 2600 kcal 기준 1% ≈ 2.9 g → 0.69 mg/dL per g
@@ -382,11 +384,11 @@ class Blood:
         # 적혈구: EPO (저산소 → ↑) 와 철 저장 제한,  수명 120일
         epo = 1 + 2.5 * max(0.0, hypoxia)
         self.acclim += (min(1.0, hypoxia * 2) - self.acclim) * (1 - np.exp(-k / self.disease_scale / 72))   # 환기 적응은 실제 시간 (수일)
-        prod = 1.0 / (24 * 120) * epo * float(np.clip(self.iron_store / 300, 0.15, 1.0))
+        prod = 1.0 / (24 * 120) * epo * float(_clip(self.iron_store / 300, 0.15, 1.0))
         loss = self.rbc / (24 * 120)
         drbc = (prod - loss) * k
-        self.rbc = float(np.clip(self.rbc + drbc, 0.4, 1.4))
-        self.iron_store = float(np.clip(self.iron_store - max(0.0, drbc) * 2500 - 1.0 / 24 * k + h.iron_abs_24h / 24 * k, 0, 1500))
+        self.rbc = float(_clip(self.rbc + drbc, 0.4, 1.4))
+        self.iron_store = float(_clip(self.iron_store - max(0.0, drbc) * 2500 - 1.0 / 24 * k + h.iron_abs_24h / 24 * k, 0, 1500))
 
     # ------------------------------------------------------------------ 인슐린 주사
     def inject(self, units: float, kind="속효성"):
@@ -435,7 +437,7 @@ class Blood:
         }
 
     def gfr_factor(self):
-        return float(np.clip(1 - 0.006 * max(0.0, self.h.age - 30) - 0.15 * self.htn - 0.1 * max(0.0, self.a1c - 7), 0.2, 1.1)) \
+        return float(_clip(1 - 0.006 * max(0.0, self.h.age - 30) - 0.15 * self.htn - 0.1 * max(0.0, self.a1c - 7), 0.2, 1.1)) \
             * self.h.ans.renal()
 
     def diagnose(self, fasting: bool):

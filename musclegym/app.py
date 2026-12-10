@@ -664,6 +664,7 @@ class App(PhysioTabs):
                                            ("seg_trunk", "몸통 길이 (골반→어깨)", 0.85, 1.15, 0.01, "{:.2f}x"),
                                            ("seg_upper_arm", "위팔 길이 (원본 29 cm)", 0.85, 1.15, 0.01, "{:.2f}x"),
                                            ("seg_forearm", "아래팔 길이 (원본 24 cm)", 0.85, 1.15, 0.01, "{:.2f}x"),
+                                           ("bone_width", "뼈 굵기·관절 크기 (모멘트암·뼈 질량)", 0.9, 1.1, 0.01, "{:.2f}x"),
                                            ("rom_ankle_df", "발목 배측굴곡 한계 (정상 35–45°)", 20, 50, 1, "{:.0f}°"),
                                            ("rom_hip_flex", "고관절 굴곡 한계 (정상 120–135°)", 100, 140, 1, "{:.0f}°"),
                                            ("rom_knee_flex", "무릎 굴곡 한계 (수동 135–150°)", 110, 150, 1, "{:.0f}°"),
@@ -1204,7 +1205,7 @@ class App(PhysioTabs):
         st = {"버티는 중": "HOLDING", "좋음": "GOOD", "균형 상실": "LOST BALANCE", "자세 무너짐": "FORM BREAK",
               "힘 부족/자세 오차": "TOO WEAK / FORM", "관절 한계에 기댐": "CHEATING ON JOINT LIMIT"}.get(w.status, w.status)
         res = {"성공": "*** SUCCESS ***", "보조 성공": "assisted (not recorded)", "악력 실패": "GRIP FAILED"}.get(w.result, "")
-        left = f"{main}\n{st}  err {w.pose_err:4.1f} deg\n{res}"
+        left = f"{main}\n{st}  err {w.pose_err:4.1f} deg  hand {w.hand_err:4.1f}\n{res}"
         sat = int((w.ctrl.a >= w.ctrl.amax - 1e-3).sum())
         right = (f"HR {w.h.hr:.0f}  BP {w.h.ans.sys:.0f}/{w.h.ans.dia:.0f}  core {w.h.T_core:.1f}C  water {-w.h.dehydration_pct():+.1f}%\n"
                  f"SNS {w.h.ans.S:.2f} PNS {w.h.ans.P:.2f}  glucose {w.h.ans.G:.1f}  full {w.h.fullness():.0%}\n"
@@ -1224,7 +1225,7 @@ class App(PhysioTabs):
             self.lbl_act.configure(text=f"{a.name}  —  {w.reps}회")
             frac = float(np.clip(w.progress, 0, 1))
         col = "#4cd964" if w.status in ("좋음", "버티는 중") else ACC
-        self.lbl_state.configure(text=f"상태: {w.status}   {w.result}   자세 오차 {w.pose_err:.1f}° (몸 방향 {w.body_err:.0f}°)   "
+        self.lbl_state.configure(text=f"상태: {w.status}   {w.result}   자세 오차 {w.pose_err:.1f}° (몸 방향 {w.body_err:.0f}°, 손 {w.hand_err:.0f}°)   "
                                       f"악력 " + " ".join(f"{s[-1]}:{w.grip_load.get(s,0):.0f}/{w.grip_cap.get(s,0):.0f}N"
                                                          for s in w.active_supports if s in w.grip_load))
         self.bar.delete("all")

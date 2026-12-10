@@ -211,8 +211,11 @@ class World:
         self.best_hold = 0.0
         self.fail_time = 0.0
         self.status = ""
+        self.fall_physics = True        # 붕괴 판정 뒤 바닥 지지 구속을 풀어 실제로 넘어짐 (False = 예전처럼 손발 고정)
         self.result = ""
         self.pose_err = 0.0
+        self.hand_err = 0.0
+        self.hand_q = np.zeros(0, int)
         self.balance_ratio = {}
         self.grip_load = {}
         self.grip_cap = {}
@@ -283,6 +286,16 @@ class World:
                     driven.add(int(m.jnt_qposadr[j]))
                     driven_v.add(int(m.jnt_dofadr[j]))
         self.driven_q = np.array(sorted(driven), dtype=int)
+        # 손·손가락 자세 오차 (판정과 따로): 지지에 쓰지 않는 손만. 몸 판정에 섞으면 관절 수 46 개가 RMS 를 희석해 붕괴 판정이 둔해짐
+        sup_sides = {s[-2:] for s in act.supports if s.startswith("hand")}
+        hq = []
+        for j in range(1, m.njnt):
+            if int(m.jnt_dofadr[j]) in self.light_dofs:
+                nm = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j) or ""
+                if ("_l" if nm.endswith("_l") else "_r") not in sup_sides:
+                    hq.append(int(m.jnt_qposadr[j]))
+        self.hand_q = np.array(hq, dtype=int)
+        self.hand_err = 0.0
         self.driven_v = np.array(sorted(driven_v), dtype=int)
         # 지지점이 한 종류(손만/발만)인 동작은 키프레임을 미리 균형 잡는다:
         #   바닥 = 무게중심을 손/발 위로, 매달리기 = 무게중심을 봉 바로 아래로 (설계된 몸 방향 그대로)
@@ -970,6 +983,8 @@ class World:
                 self.body_err = float(np.degrees(np.linalg.norm(v[:2]) if self.act.prop != "pole" else np.linalg.norm(v)))
                 e = np.concatenate([e, np.full(3, self.body_err)])
             self.pose_err = float(np.sqrt(np.mean(e**2)))
+        if len(getattr(self, "hand_q", ())):
+            self.hand_err = float(np.sqrt(np.mean(np.degrees(q[self.hand_q] - tgt[self.hand_q]) ** 2)))
         balance_ok = all(r < 1.0 for r in self.balance_ratio.values()) if self.balance_ratio else True
         # 관절 가동범위 끝(인대)에 체중을 싣고 버티는 것은 반칙
         self.limit_load = 0.0
@@ -1114,6 +1129,12 @@ class World:
             self.gave_up = True
             self.result = self.result or "실패 (자세 붕괴·넘어짐)"
             self.log("자세가 무너져 세트 실패 — 힘을 뺌")
+            if self.fall_physics:
+                # 실제로 넘어짐: 바닥(·평행봉 받침)을 짚은 손발 구속을 풀어 마찰·접촉만 남김. 매달리기(봉·링·기둥)는 손을 쥔 채 둠
+                hang = self.act.prop in ("bar", "rings", "pole")
+                for s_ in list(self.active_supports):
+                    if s_.startswith("foot") or (s_.startswith("hand") and not hang):
+                        self.release(s_)
 
     def _grip_check(self, dt):
         if not self.grip_failure or self.phys.god_mode or self.t_act < 0.3:

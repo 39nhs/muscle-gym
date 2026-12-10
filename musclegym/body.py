@@ -18,9 +18,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import os
+
 import mujoco
 import numpy as np
 
+SET_CONST = os.environ.get("MG_SETCONST", "1") == "1"
 BASE_FAT_FRAC = 0.15          # 원본 모델에 이미 포함됐다고 보는 체지방률
 MUSCLE_DENSITY = 1060.0       # kg/m³
 
@@ -132,6 +135,8 @@ class Genome:
     seg_trunk: float = 1.0     # 몸통(요추 + 흉곽, 골반→어깨) 길이 배율
     seg_upper_arm: float = 1.0  # 위팔 길이 배율 (원본 29 cm)
     seg_forearm: float = 1.0   # 아래팔 길이 배율 (원본 24 cm)
+    bone_width: float = 1.0    # 뼈 굵기·관절 크기 배율 (골격 체격; 손목·무릎 너비 개인차 ±~8 %): 뼈 축에 수직인 성분 —
+                               # 근육 부착점·관절 중심의 옆 거리, 감김 형상(관절 둥근 면) 반지름, 뼈 메시·충돌 형상 굵기, 뼈 질량 ×w²
     rom_ankle_df: float = 40.0     # 발목 배측굴곡 한계 ° (체중 부하 런지 정상 35–45°)
     rom_hip_flex: float = 130.0    # 고관절 굴곡 한계 ° (무릎 굽힌 수동 굴곡 정상 ~120–140°; 원본 모델 120° 는 바닥 데드리프트가 안 됨)
     rom_knee_flex: float = 140.0   # 무릎 굴곡 한계 ° (수동 ~135–150°, 모델 원본 120° — 자전거 위 사점에서 한계에 걸렸음)
@@ -367,18 +372,21 @@ class Body:
         self.inertia0 = self.inertia_orig.copy()
         self.seg_scale = np.ones(m.nbody)
         asx = getattr(self, "age_sex", None) or age_sex_factors(g)
+        bw = float(getattr(g, "bone_width", 1.0))
         for key, names in BONE_SCALE.items():
             k = float(getattr(g, key, 1.0)) * asx["stature"]
             if key == "seg_trunk":
                 k *= max(0.8, 1.0 - asx["trunk_loss"] / 41.0)       # 척추 압박으로 몸통(골반→어깨 ~41 cm)이 짧아짐
-            if abs(k - 1.0) < 1e-6:
+            w = bw if key != "seg_trunk" else 1.0                   # 몸통 너비는 골반·흉곽 쪽 (뼈 굵기 아님)
+            if abs(k - 1.0) < 1e-6 and abs(w - 1.0) < 1e-6:
                 continue
             for n in names:
                 b = self.bid.get(n)
                 if b is None:
                     continue
                 u = self._bone_axis(b)
-                stretch = lambda V: V + (k - 1.0) * np.outer(V @ u, u) if V.ndim == 2 else V + (k - 1.0) * (V @ u) * u
+                Ab = w * np.eye(3) + (k - w) * np.outer(u, u)        # 긴 축 ×k, 수직 ×w (대칭 행렬)
+                stretch = lambda V, Ab=Ab: V @ Ab
                 self.seg_scale[b] = k
                 kids = np.where(m.body_parentid == b)[0]
                 m.body_pos[kids] = stretch(self.body_pos0[kids])
@@ -392,6 +400,10 @@ class Body:
                         mujoco.mju_quat2Mat(R, m.geom_quat[gi])
                         if abs(R.reshape(3, 3)[:, 2] @ u) > 0.8:          # 뼈와 나란한 충돌 형상만 길이를 늘림
                             m.geom_size[gi, 1] = self.geom_size0[gi, 1] * k
+                    if m.geom_type[gi] in (mujoco.mjtGeom.mjGEOM_CAPSULE, mujoco.mjtGeom.mjGEOM_CYLINDER, mujoco.mjtGeom.mjGEOM_SPHERE):
+                        m.geom_size[gi, 0] = self.geom_size0[gi, 0] * w   # 굵기 · 관절 둥근 면(감김 구·원통) 반지름
+                    elif m.geom_type[gi] == mujoco.mjtGeom.mjGEOM_ELLIPSOID:
+                        m.geom_size[gi, :3] = self.geom_size0[gi, :3] * w
                 m.body_ipos[b] = stretch(self.body_ipos0[b])
                 # 결합 병진 관절 (자식 몸에 있는 슬라이드, 부모 = 이 뼈 좌표): 다항식 계수 × 뼈 긴 축 성분 배율
                 for e in slide_eq:
@@ -402,7 +414,8 @@ class Body:
                     Rc = np.zeros(9)
                     mujoco.mju_quat2Mat(Rc, m.body_quat[cb])
                     ax = Rc.reshape(3, 3) @ m.jnt_axis[j]
-                    m.eq_data[e, :5] = self.eq_data0[e, :5] * (1.0 + (k - 1.0) * float(ax @ u) ** 2)
+                    c2 = float(ax @ u) ** 2
+                    m.eq_data[e, :5] = self.eq_data0[e, :5] * (1.0 + (k - 1.0) * c2 + (w - 1.0) * (1.0 - c2))   # 무릎뼈 등: 수직 성분은 굵기 배율
                 # 뼈 메시 (그림): 몸 좌표에서 긴 축으로 늘림 (메시 좌표 = 형상 좌표, 여러 형상이 같이 쓰는 메시는 그대로)
                 for gi in geoms:
                     if m.geom_type[gi] != mujoco.mjtGeom.mjGEOM_MESH:
@@ -413,11 +426,11 @@ class Body:
                     Rg = np.zeros(9)
                     mujoco.mju_quat2Mat(Rg, m.geom_quat[gi])
                     Rg = Rg.reshape(3, 3)
-                    Mv = Rg.T @ (np.eye(3) + (k - 1.0) * np.outer(u, u)) @ Rg
+                    Mv = Rg.T @ Ab @ Rg
                     a, n = m.mesh_vertadr[mid], m.mesh_vertnum[mid]
                     m.mesh_vert[a:a + n] = (self.mesh_vert0[a:a + n] @ Mv.T).astype(m.mesh_vert.dtype)
                     self.mesh_changed.add(mid)
-                self.base[b] = self.base0[b] * k
+                self.base[b] = self.base0[b] * k * (1.0 + 0.2 * (w * w - 1.0))   # 분절 질량 중 뼈 몫 ~20 % 만 단면적(w²)으로
                 # 관성: 주축 좌표계에서 2차 모멘트 S = tr(I)/2 − I, 긴 축으로 A = 1 + (k−1)uuᵀ 늘림 → I' = tr(S')·1 − S'.
                 # 질량 배율(~k)은 apply_mass 가 곱하므로 여기선 모양만.
                 R = np.zeros(9)
@@ -425,7 +438,7 @@ class Body:
                 ui = R.reshape(3, 3).T @ u
                 I = np.diag(self.inertia_orig[b])
                 Sm = 0.5 * np.trace(I) * np.eye(3) - I
-                A = np.eye(3) + (k - 1.0) * np.outer(ui, ui)
+                A = w * np.eye(3) + (k - w) * np.outer(ui, ui)
                 S2 = A @ Sm @ A.T
                 I2 = np.trace(S2) * np.eye(3) - S2
                 self.inertia0[b] = np.maximum(np.diag(I2), 1e-9)
@@ -476,6 +489,7 @@ class Body:
         mujoco.mj_forward(m, sd)
         L_orig = sd.actuator_length[self.mus].copy()
         self._apply_segments()
+        gsize_seg = m.geom_size.copy()
         mujoco.mj_forward(m, sd)
         L_seg = sd.actuator_length[self.mus].copy()
         lr_seg = self.lr0[self.mus] * (L_seg / np.maximum(L_orig, 1e-6))[:, None]
@@ -490,7 +504,7 @@ class Body:
             for g in gl:
                 acc.setdefault(g, []).append(self.insertion[i])
         for g, fs in acc.items():
-            m.geom_size[g, 0] = self.geom_size0[g, 0] * float(np.mean(fs))
+            m.geom_size[g, 0] = gsize_seg[g, 0] * float(np.mean(fs))
         mujoco.mj_forward(m, sd)
         dL = sd.actuator_length[self.mus] - L_before
         m.actuator_lengthrange[self.mus] = lr_seg + dL[:, None]
@@ -593,6 +607,12 @@ class Body:
         for b in range(m.nbody - 1, 0, -1):
             sub[m.body_parentid[b]] += sub[b]
         m.body_subtreemass[:] = sub
+        cm = getattr(self, "_const_mass", None)
+        if SET_CONST and (cm is None or float(np.abs(new - cm).max()) > 0.5):   # 기구·체형이 바뀔 때만 (10 Hz 혈류 이동은 제외)
+            self._const_mass = new.copy()
+            # 구속 연화용 파생 상수(dof_invweight0 · body_invweight0 · actuator_acc0 …)를 바뀐 질량으로 다시 계산.
+            # 예전에는 컴파일 때 값(바벨 자리 0.1 g)이 남아, 무거운 바벨·체형 변화 뒤에도 용접·접촉의 연화 정도가 그대로였음
+            mujoco.mj_setConst(m, mujoco.MjData(m))           # 새 데이터에서 계산 (qpos0 자세로 덮어써서 실제 상태와 분리)
         self.extra_mass = new - self.base
         self.clothes_kg = clothes_kg
         self.gm.total_mass = float(new[self.human].sum())

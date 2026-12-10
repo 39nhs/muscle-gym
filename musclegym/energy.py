@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .fastmath import clip as _clip
+
 KJ_PER_ATP = 84.0
 W_PER_MLO2 = 20.9
 
@@ -58,10 +60,10 @@ class EnergySystems:
     def lt(self):
         """젖산 역치 (VO2max 대비)."""
         h = self.h
-        return float(np.clip(0.55 + 0.004 * (h.vo2max - 40) + self.lt_train, 0.45, 0.85))
+        return float(_clip(0.55 + 0.004 * (h.vo2max - 40) + self.lt_train, 0.45, 0.85))
 
     def tau(self):
-        return float(np.clip(30.0 * (40.0 / max(self.h.vo2max, 20)) ** 0.9, 10, 60))   # 2상 τ: 젊은 성인 20–35 s, 지구성 10–20, 좌식 40–60 (Poole & Jones 2012)
+        return float(_clip(30.0 * (40.0 / max(self.h.vo2max, 20)) ** 0.9, 10, 60))   # 2상 τ: 젊은 성인 20–35 s, 지구성 10–20, 좌식 40–60 (Poole & Jones 2012)
 
     # ------------------------------------------------------------------
     def step(self, dt: float, P_W: float, o2_cap_W: float | None = None):
@@ -75,7 +77,7 @@ class EnergySystems:
         la_ox = 0.004 * self.m_la * KJ_PER_ATP * 1000 / 1000 * 0   # (혈중 젖산 산화는 혈액 쪽에서)
         # 느린 성분: 젖산 역치 위에서 2–3분에 걸쳐 산소 비용이 10–20% 더 듦 (Gaesser & Poole 1996)
         frac0 = min(self.ox, P_W) / max(vo2max_W, 1.0)
-        sc_t = 0.15 * float(np.clip((frac0 - self.lt()) / max(1 - self.lt(), 0.1), 0, 1))
+        sc_t = 0.15 * float(_clip((frac0 - self.lt()) / max(1 - self.lt(), 0.1), 0, 1))
         self.sc = getattr(self, "sc", 0.0) + (sc_t - getattr(self, "sc", 0.0)) * (1 - np.exp(-dt / 120.0))
         P_W = P_W * (1 + self.sc)
         target = min(P_W + resynth + la_ox, cap)
@@ -98,14 +100,14 @@ class EnergySystems:
         gap -= self.pcr_W
         # 해당과정
         glyco = float(np.mean(h.phys.glyco)) if h.phys is not None else 1.0
-        ph_inhib = float(np.clip((self.muscle_ph() - 6.4) / 0.3, 0.05, 1.0))     # 근육 pH 6.4–6.5 에서 해당 효소(PFK) 강하게 억제
-        glyc_max = 1.45 * act_kg * KJ_PER_ATP * self.glyc_cap * float(np.clip(glyco / 0.3, 0.2, 1.0)) * ph_inhib   # 해당 최대 1.2–1.7 mmol ATP/kg ww/s
+        ph_inhib = float(_clip((self.muscle_ph() - 6.4) / 0.3, 0.05, 1.0))     # 근육 pH 6.4–6.5 에서 해당 효소(PFK) 강하게 억제
+        glyc_max = 1.45 * act_kg * KJ_PER_ATP * self.glyc_cap * float(_clip(glyco / 0.3, 0.2, 1.0)) * ph_inhib   # 해당 최대 1.2–1.7 mmol ATP/kg ww/s
         self.glyc_W = min(gap, glyc_max)
         gap -= self.glyc_W
         self.unmet_W = gap
         # 상태 갱신
         surplus = max(0.0, self.ox - P_W)
-        self.pcr = float(np.clip(self.pcr + (surplus * min(1.0, resynth / max(surplus, 1e-9)) - self.pcr_W) * dt / E, 0.0, 1.0))
+        self.pcr = float(_clip(self.pcr + (surplus * min(1.0, resynth / max(surplus, 1e-9)) - self.pcr_W) * dt / E, 0.0, 1.0))
         lac_prod = (self.glyc_W + over_W) / KJ_PER_ATP / 1.5        # mmol/s (W = J/s → mmol ATP/s ÷ 1.5)
         cm = self.muscle_la_conc()
         self.lac_flux = max(0.0, cm - bl.lactate) * (0.75 * 0.5 * self.muscle_kg()) / 150.0
@@ -123,8 +125,8 @@ class EnergySystems:
 
     def fatigue_factor(self):
         """근육 피로 가속 (PCr 고갈 + 근육 산증 + 요구를 못 냄)."""
-        return (1 + 1.2 * (1 - self.pcr)) * (1 + 2.0 * float(np.clip((6.95 - self.muscle_ph()) / 0.35, 0, 1))) \
-            * (1 + 3.0 * float(np.clip(self.unmet_W / 500, 0, 1)))
+        return (1 + 1.2 * (1 - self.pcr)) * (1 + 2.0 * float(_clip((6.95 - self.muscle_ph()) / 0.35, 0, 1))) \
+            * (1 + 3.0 * float(_clip(self.unmet_W / 500, 0, 1)))
 
     def adapt(self, dt_h: float, time_scale: float, responder: float):
         """휴식 중 훈련 적응."""

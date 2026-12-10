@@ -27,6 +27,8 @@ from __future__ import annotations
 import mujoco
 import numpy as np
 
+from .fastmath import clip as _clip
+
 C_WATER = 4186.0      # J/kg·K  물의 비열
 C_DRY = 1500.0        # J/kg·K  건조 조직·지방
 LATENT_SWEAT = 2.43e6  # J/kg   땀 증발 잠열
@@ -52,7 +54,7 @@ from .circulation import Circulation, BED_VREST_O2, BEDS, AO as AO_IDX, LA, LV, 
 from .blood import Blood
 
 AMOUNT_KEYS = NUTRIENTS + ("solids", "water")
-MAX_EXTRACT = np.array([0.75, 0.8, 0.85, 0.85, 0.85, 0.7, 0.4, 0.7])
+MAX_EXTRACT = np.array([0.75, 0.8, 0.85, 0.88, 0.85, 0.7, 0.4, 0.7])   # 다리 0.85 → 0.88: 최대 운동 다리 산소 추출 ~85–90 % (Calbet 2006); VO2peak 38 → 39
 # 순환 구획 → 몸 부위 (혈액 질량이 실제로 있는 곳)
 COMP_BODIES = {LA: {"att_heart": 1}, LV: {"att_heart": 1}, RA: {"att_heart": 1}, RV: {"att_heart": 1},
                AO_IDX: {"torso": 0.6, "lumbar3": 0.4}, VC: {"torso": 0.5, "lumbar2": 0.5}, PA: {"att_lungs": 1}, PV: {"att_lungs": 1},
@@ -174,7 +176,7 @@ class Homeostasis:
         return self.stomach_volume() / max(cap, 0.3)
 
     def digest_load(self):
-        return float(np.clip((self.stomach["kcal"] + 0.5 * self.gut["kcal"]) / 700, 0, 1.5))
+        return float(_clip((self.stomach["kcal"] + 0.5 * self.gut["kcal"]) / 700, 0, 1.5))
 
     def meal_times(self):
         n = max(1, int(self.meals_per_day))
@@ -216,23 +218,23 @@ class Homeostasis:
         """인지·운동 조절 지수 0~1."""
         T = self.T_core + 0.2
         f = 1.0
-        f -= 0.25 * np.clip((T - 38.5) / 1.5, 0, 1)
-        f -= 0.25 * np.clip((36.0 - T) / 2.0, 0, 1)
+        f -= 0.25 * _clip((T - 38.5) / 1.5, 0, 1)
+        f -= 0.25 * _clip((36.0 - T) / 2.0, 0, 1)
         f -= 0.04 * max(0, self.dehydration_pct() - 1.5)
         f -= 0.3 * self.phys.cns
         f -= 0.02 * max(0, self.phys.sleep_debt - 2)
         f += self.ans.brain_mod()                                # 각성·식곤증·저혈당·카페인
         f -= 0.15 * min(1.0, self.nausea)
         bl = self.blood
-        f -= 0.45 * float(np.clip((0.9 - bl.brain_o2) / 0.45, 0, 1))      # 뇌 산소 부족 (어지러움)
+        f -= 0.45 * float(_clip((0.9 - bl.brain_o2) / 0.45, 0, 1))      # 뇌 산소 부족 (어지러움)
         f -= 0.3 * bl.confusion                                           # 의식 회복 직후 멍함
         f -= 0.2 * bl.acid()
         f -= 0.03 * max(0.0, 134 - bl.Na)                                 # 저나트륨 → 뇌부종
         f -= 2.0 * bl.bac_pct()                                           # 혈중 알코올 0.1% → −0.2
-        f -= 0.1 * float(np.clip((30 - bl.PaCO2) / 10, 0, 1))             # 과호흡 저탄산 → 어지러움
+        f -= 0.1 * float(_clip((30 - bl.PaCO2) / 10, 0, 1))             # 과호흡 저탄산 → 어지러움
         if not bl.conscious:
             return 0.0
-        return float(np.clip(f, 0.2, 1.0))
+        return float(_clip(f, 0.2, 1.0))
 
     def performance(self, fast: np.ndarray) -> np.ndarray:
         """근육별 힘 배율 (체온·탈수·위·방광)."""
@@ -240,21 +242,21 @@ class Homeostasis:
         Tm = self.T_muscle
         f *= 1 - 0.02 * max(0.0, 36.0 - Tm)                    # 차가운 근육 힘↓
         f *= 1 - 0.015 * max(0.0, self.dehydration_pct() - 1.5)
-        f *= 1 - 0.3 * np.clip((self.T_core - 38.5) / 2.0, 0, 1)
-        f *= 1 - 0.4 * np.clip((35.5 - self.T_core) / 3.0, 0, 1)
-        f *= 1 - 0.08 * float(np.clip(self.fullness() - 0.6, 0, 1.5))   # 배가 찬 채 운동 (과식일수록)
+        f *= 1 - 0.3 * _clip((self.T_core - 38.5) / 2.0, 0, 1)
+        f *= 1 - 0.4 * _clip((35.5 - self.T_core) / 3.0, 0, 1)
+        f *= 1 - 0.08 * float(_clip(self.fullness() - 0.6, 0, 1.5))   # 배가 찬 채 운동 (과식일수록)
         f *= 1 - 0.15 * min(1.0, self.nausea)
-        f *= 1 - 0.25 * float(np.clip((3.5 - self.ans.G) / 1.5, 0, 1))  # 저혈당
+        f *= 1 - 0.25 * float(_clip((3.5 - self.ans.G) / 1.5, 0, 1))  # 저혈당
         f *= self.ans.force_factor()                                     # 아드레날린·카페인
         if self.urine > 0.6:
             f *= 0.97
         bl = self.blood
         f *= 1 - 0.3 * bl.confusion
         f *= 1 - 0.25 * bl.acid()                                         # 산증 (젖산·케톤)
-        f *= 1 - 0.3 * float(np.clip((bl.K - 6.0) / 2, 0, 1))                 # 고칼륨
+        f *= 1 - 0.3 * float(_clip((bl.K - 6.0) / 2, 0, 1))                 # 고칼륨
         if not bl.conscious:
             return np.full_like(f, 0.02)                                  # 의식 소실 → 근육 힘 빠짐
-        return np.clip(f, 0.02, 1.08)
+        return _clip(f, 0.02, 1.08)
 
     def vmax_factor(self):
         return 2.0 ** ((self.T_muscle - 37.0) / 10.0)          # Q10 = 2
@@ -274,7 +276,7 @@ class Homeostasis:
         C_skin = m_skin * (fat_wf * C_WATER + (1 - fat_wf) * C_DRY)
         A = 0.202 * self.mass ** 0.425 * 1.78 ** 0.725             # 체표면적 (DuBois, 키 1.78 m)
         # 피부 혈류: 더우면 확장, 추우면 수축
-        vaso = np.clip(1 + 4 * (self.T_core - 37.0) + 0.5 * (self.T_skin - 34.0), 0.15, 8.0) * self.ans.skin_vasoconstrict()
+        vaso = _clip(1 + 4 * (self.T_core - 37.0) + 0.5 * (self.T_skin - 34.0), 0.15, 8.0) * self.ans.skin_vasoconstrict()
         self.vaso_skin = float(vaso)
         M_core_W += self.tef_W                                      # 식이 열생산 (소화)
         fat_thick = b.fat_kg / (A * 900)                          # 평균 피하지방 두께 m
@@ -298,7 +300,7 @@ class Homeostasis:
         E_resp = 0.12 * (M_core_W + M_muscle_W) * (1 - self.humidity * 0.5) * (1 + (20 - self.ambient) / 40)
         # 떨림
         # 추위 방어: 비떨림 열생산(갈색지방 등, 최대 기초대사 +30%) + 심부 온도에 따른 떨림
-        nst = 0.3 * M_core_W * np.clip((32.5 - self.T_skin) / 3.0, 0, 1) * (0.5 + 0.8 * self.ans.nor)   # 노르아드레날린 → 갈색지방
+        nst = 0.3 * M_core_W * _clip((32.5 - self.T_skin) / 3.0, 0, 1) * (0.5 + 0.8 * self.ans.nor)   # 노르아드레날린 → 갈색지방
         shiv = 40 * max(0.0, 31.0 - self.T_skin) + 250 * max(0.0, 36.7 - self.T_core)
         shiv = min(shiv, 450.0)
         M_core_W += nst
@@ -370,7 +372,7 @@ class Homeostasis:
                 del self.st_bol[b["name"]]
         # ---- 장 흡수: 음식마다 성분별 속도(τ)·흡수율. 부교감·내장 혈류가 빠르게
         f = (0.5 + 0.6 * a.P) * spl
-        iron_adapt = float(np.clip(1.8 - bl.iron_store / 600, 0.5, 2.0))   # 철 저장이 적으면 흡수↑ (헵시딘↓)
+        iron_adapt = float(_clip(1.8 - bl.iron_store / 600, 0.5, 2.0))   # 철 저장이 적으면 흡수↑ (헵시딘↓)
         tot = dict(carb=0.0, fru=0.0, prot=0.0, prot_q=0.0, fat=0.0, sat=0.0, na=0.0, k=0.0, iron=0.0, pur=0.0, caf=0.0, water=0.0)
         for g in list(self.gut_bol.values()):
             def take(key, tau):
@@ -550,7 +552,7 @@ class Homeostasis:
             lin = v[3:].copy()
             if self._prev_heart_v is not None and dt > 0:
                 acc = (lin - self._prev_heart_v) / dt
-                self.heart_acc += (np.clip(acc, -300, 300) - self.heart_acc) * (1 - np.exp(-dt / 0.08))
+                self.heart_acc += (_clip(acc, -300, 300) - self.heart_acc) * (1 - np.exp(-dt / 0.08))
             self._prev_heart_v = lin
         else:
             self.heart_acc[:] = 0
@@ -611,8 +613,8 @@ class Homeostasis:
         musc_vo2 = rest + en.vo2_ml_s() * share
         musc_vo2[2] += self.shiver / 20.9
         c.pump[:] = 0
-        c.pump[3] = float(np.clip(2.0 * act_m[1] + 0.05 * rate, 0, 0.75))
-        c.pump[2] = float(np.clip(1.5 * act_m[0], 0, 0.5))
+        c.pump[3] = float(_clip(2.0 * act_m[1] + 0.05 * rate, 0, 0.75))
+        c.pump[2] = float(_clip(1.5 * act_m[0], 0, 0.5))
         # 혈액량·혈관 상태
         c.set_volume(c.total() + (self.blood_kg() / 1.06 * 1000 - c.total()) * min(1.0, dt / 5))
         if not hasattr(c, "Ra0_base"):
@@ -654,7 +656,7 @@ class Homeostasis:
         self.region_deficit = deficit[2:5] / np.maximum(vo2[2:5], 1e-6)
         lac = lac_flux + 0.18 * float(deficit[2:5].sum())                    # 근육→혈액 젖산 + 혈류 부족분
         vo2_tot = float(cons.sum() * 60)
-        rer = 0.8 + 0.2 * float(np.clip(self.demand, 0, 1))                 # 강도↑ → 탄수화물 연소 비율↑ (대사 RQ)
+        rer = 0.8 + 0.2 * float(_clip(self.demand, 0, 1))                 # 강도↑ → 탄수화물 연소 비율↑ (대사 RQ)
         clear_lac = max(0.0, bl.lactate - 0.8) / 1200 * (0.3 * self.mass)
         vco2 = min(rer, 1.0) * vo2_tot + max(0.0, lac - clear_lac) * 22.4 * 60   # 대사 CO2 + 젖산 완충 CO2 (RER > 1)
         self.vco2, self.vo2_tot = vco2, vo2_tot
@@ -723,7 +725,7 @@ class Homeostasis:
         top = np.sort(a)[-40:]
         ph = self.phys
         act_fat = float((ph.fatigue * a).sum() / max(float(a.sum()), 1e-6))
-        metabo = float(np.clip(1.5 * np.mean(top ** 2) + 0.6 * act_fat + 0.5 * self.region_deficit.max(), 0, 1))
+        metabo = float(_clip(1.5 * np.mean(top ** 2) + 0.6 * act_fat + 0.5 * self.region_deficit.max(), 0, 1))
         perf = min(1.0, 4 * float(np.mean(a)))
         # 연료 산화에는 유산소(산화) 몫만 — PCr·해당은 산화가 아님 (해당 젖산은 나중에 산화·재합성)
         self.met.step(dt, E_kcal_h=self.phys.bmr() / 24 + self.tef_W * 0.86, exercise_W=max(0.0, self.energy.ox - 100.0),
@@ -837,7 +839,7 @@ class Homeostasis:
         self.aero_stim += dt_h * max(0, intensity - 0.6) * 1.0 + dt_h * 0.2
         self.phys.train_kcal += kcal
         legs = [i for i, g in enumerate(self.phys.anat.group_of) if self.phys.anat.keys[g] in ("quads", "hams", "calves", "glutes")]
-        self.phys.glyco[legs] = np.clip(self.phys.glyco[legs] - 0.25 * intensity * minutes / 30, 0, 1)
+        self.phys.glyco[legs] = _clip(self.phys.glyco[legs] - 0.25 * intensity * minutes / 30, 0, 1)
         self.phys.damage[legs] += 0.01 * minutes / 30
         while self.blood.events:
             self.events.append(self.blood.events.pop(0))

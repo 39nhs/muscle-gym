@@ -28,6 +28,8 @@ import os
 import mujoco
 import numpy as np
 
+from .fastmath import clip as _clip
+
 SAVE_PATH = os.path.join(os.path.expanduser("~"), ".muscle_gym_save.json")
 SAVE_VERSION = 3
 
@@ -193,7 +195,7 @@ class Physiology:
     def protein_factor(self):
         """실제로 흡수된 단백질(하루, g/kg) 기준 — 식물성·견과류는 소화율이 낮아 같은 양을 먹어도 덜 흡수됨."""
         absorbed = self.h.protein_abs_24h / max(self.body.lean_kg() / 0.8, 1.0)
-        return float(np.clip(absorbed / 1.45, 0.35, 1.1))
+        return float(_clip(absorbed / 1.45, 0.35, 1.1))
 
     def bmr(self):
         f = self.h.met.bmr_factor() if hasattr(self, "h") and hasattr(self.h, "met") else 1.0   # 갑상선(T3) 적응성 열생산
@@ -210,10 +212,10 @@ class Physiology:
         return self.kcal - self.tdee()
 
     def sleep_factor(self):
-        return float(np.clip(1.05 - 0.04 * max(0.0, self.sleep_debt - 2), 0.5, 1.05))
+        return float(_clip(1.05 - 0.04 * max(0.0, self.sleep_debt - 2), 0.5, 1.05))
 
     def energy_factor(self):
-        return float(np.clip(1 + self.energy_balance() / 1500, 0.4, 1.15))
+        return float(_clip(1 + self.energy_balance() / 1500, 0.4, 1.15))
 
     # ------------------------------------------------------------------ 물리 반영
     def apply(self):
@@ -242,11 +244,11 @@ class Physiology:
 
     def _amax(self) -> np.ndarray:
         if self.no_fatigue or self.god_mode:
-            return np.clip(self.neural * (1 - 0.85 * self.injury), 0.05, 1) if not self.god_mode else np.ones_like(self.fatigue)
-        gf = 0.65 + 0.35 * np.clip(self.glyco / 0.4, 0, 1)
+            return _clip(self.neural * (1 - 0.85 * self.injury), 0.05, 1) if not self.god_mode else np.ones_like(self.fatigue)
+        gf = 0.65 + 0.35 * _clip(self.glyco / 0.4, 0, 1)
         cap = self.h.performance(self.body.fast) * self.neural * (1 - self.fatigue) * (1 - 0.5 * self.damage) * (1 - 0.85 * self.injury) * gf \
             * (1 - 0.5 * self.cns) * (1 - 0.15 * self.soreness) * self.h.joints.inhibition(len(self.fatigue))
-        return np.clip(cap, 0.03, 1.0)
+        return _clip(cap, 0.03, 1.0)
 
     # ------------------------------------------------------------------ 운동 중 (실시간)
     def update(self, a: np.ndarray, dt: float, d=None, world=None) -> list[str]:
@@ -311,7 +313,7 @@ class Physiology:
         f_old = self.fatigue.copy()
         self.fatigue += dt * (FAT_KF * np.maximum(a - FAT_A0, 0.0) ** FAT_P * (1 - self.fatigue) * (0.6 + 0.8 * fast) * lowg * anaer
                               - self.kr * aero * self.fatigue * (1 - a) ** FAT_Q * (1.4 - 0.8 * fast))
-        np.clip(self.fatigue, 0, 0.95, out=self.fatigue)
+        _clip(self.fatigue, 0, 0.95, out=self.fatigue)
         # 두 성분으로 나눔: 새로 쌓이는 피로의 70 % 는 빠른 성분, 30 % 는 느린 성분 (세트 사이 회복이 2상 — Sahlin 1979; Willardson 2006)
         df = self.fatigue - f_old
         if not hasattr(self, "fat_fast") or self.fat_fast.shape != self.fatigue.shape:
@@ -321,8 +323,8 @@ class Physiology:
         self.fat_fast = np.maximum(self.fat_fast * (1 + down) + 0.7 * up, 0.0)
         self.fat_slow = np.maximum(self.fat_slow * (1 + down) + 0.3 * up, 0.0)
         self.fatigue = np.minimum(self.fat_fast + self.fat_slow, 0.95)
-        self.glyco = np.clip(self.glyco - dt * 0.004 * a * (0.4 + 0.8 * fast) * anaer, 0, 1)
-        self.cns = float(np.clip(self.cns + dt * 0.0015 * float(np.mean(a**2)) * 10 - dt * 0.0002 * self.cns, 0, 0.6))
+        self.glyco = _clip(self.glyco - dt * 0.004 * a * (0.4 + 0.8 * fast) * anaer, 0, 1)
+        self.cns = float(_clip(self.cns + dt * 0.0015 * float(np.mean(a**2)) * 10 - dt * 0.0002 * self.cns, 0, 0.6))
         tension = np.maximum(0, a - 0.3) ** 2
         self.stimulus += dt * tension
         self.neural = np.minimum(1.0, self.neural + dt * 0.02 * tension)   # 연습할수록 동원 능력↑ (빠름)
@@ -331,13 +333,13 @@ class Physiology:
         # 신장성 수축 (근육이 늘어나는데 힘을 쓰는 중)
         if d is not None:
             v = d.actuator_velocity[self.mus] / np.maximum(1e-6, self.L0 * self.m.actuator_gainprm[self.mus, 6])
-            ecc = np.clip(v, 0, 1)
+            ecc = _clip(v, 0, 1)
         else:
             ecc = np.zeros_like(a)
         res = self.body.genome.resilience
         dD = dt * 0.1 * a * (0.05 + 6.0 * ecc) * (1 + self.fatigue) * (1 - self.rbe) / res
         dD *= np.where(self.injury > 0.05, 3.0, 1.0)
-        self.damage = np.clip(self.damage + dD, 0, 1)
+        self.damage = _clip(self.damage + dD, 0, 1)
         self.anabolic += 0.3 * dD                       # 적당한 손상도 합성 신호
         self.peak_damage = np.maximum(self.peak_damage, self.damage)
         # 부상 위험
@@ -347,7 +349,7 @@ class Physiology:
             p = 1 - np.exp(-dt * 0.05 * risk / res)
             hit = (self.rng.random(len(a)) < p) & (self.injury < 0.1)
             for i in np.nonzero(hit)[0]:
-                sev = float(np.clip(0.3 + 0.5 * self.rng.random(), 0, 0.9))
+                sev = float(_clip(0.3 + 0.5 * self.rng.random(), 0, 0.9))
                 self.injury[i] = sev
                 news.append(f"부상! {self.anat.names[i]} ({self.anat.labels[self.anat.group_of[i]]}) 정도 {sev:.0%}")
         if news:
@@ -386,16 +388,16 @@ class Physiology:
                     if hour <= t_meal < hour + dt:
                         kc = self.kcal * share
                         if h.met.appetite_mode:          # 식욕(그렐린·렙틴·혈당)대로 먹기
-                            kc *= float(np.clip(0.6 + 0.6 * h.met.hunger_drive(), 0.5, 1.6))
+                            kc *= float(_clip(0.6 + 0.6 * h.met.hunger_drive(), 0.5, 1.6))
                         h.eat(kc, water=0.3, protein_g=self.protein * self.body.lean_kg() / 0.8 * share * 0.8,
                               carb_frac=carb, label=f"자동 식사 {int(t_meal):02d}:{int(t_meal % 1 * 60):02d}")
             h.step_hours(dt, act_lvl, asleep)
             # 근 글리코겐: 혈당에서 인슐린으로 흡수된 포도당을 고갈된 근육부터 채움
             self._refill_glycogen()
-            self.glyco = np.clip(self.glyco - (0.001 * act_lvl ** 2) * dt, 0, 1)   # 일상 활동 소모 (대부분 지방 연소)
+            self.glyco = _clip(self.glyco - (0.001 * act_lvl ** 2) * dt, 0, 1)   # 일상 활동 소모 (대부분 지방 연소)
             # 손상·근육통·부상
             self.damage *= np.exp(-dt * rec / 28.0)
-            self.soreness = np.clip(self.soreness + (1.2 * self.damage - self.soreness) * dt / 16.0, 0, 1)
+            self.soreness = _clip(self.soreness + (1.2 * self.damage - self.soreness) * dt / 16.0, 0, 1)
             self.injury *= np.exp(-dt * rec / 90.0)
             self.injury[self.injury < 0.03] = 0
             self.rbe = np.maximum(self.rbe * np.exp(-dt / 504.0), np.minimum(0.8, 3.0 * self.peak_damage))
@@ -403,12 +405,12 @@ class Physiology:
             # 근단백질 합성 → 근비대
             consume = self.anabolic * (1 - np.exp(-dt / 30.0))
             self.anabolic -= consume
-            room = np.clip((g.size_max - self.size) / max(g.size_max - 0.7, 1e-3), 0, 1)
+            room = _clip((g.size_max - self.size) / max(g.size_max - 0.7, 1e-3), 0, 1)
             gain = consume * self.rate * self.time_scale * g.responder * self.protein_factor() * self.energy_factor() \
                 * self.sleep_factor() * (1 + 0.3 * fast) * room * (1 - 0.6 * self.injury) * self.h.ans.anabolic_factor()
             # 근육 기억 (Bruusgaard 2010 근핵 유지, Staron 1991 재훈련, Seaborne 2018 후성유전): 예전 최고 굵기 아래면 재성장이
             # 최대 4배 빠름. 최고 기록은 수십 년에 걸쳐 아주 천천히 잊힘
-            mem = 1.0 + 3.0 * np.clip((self.size_peak - self.size) / np.maximum(self.size_peak - 0.6, 1e-3), 0, 1)
+            mem = 1.0 + 3.0 * _clip((self.size_peak - self.size) / np.maximum(self.size_peak - 0.6, 1e-3), 0, 1)
             self.size += gain * mem
             self.size_peak = np.maximum(self.size_peak * np.exp(-dt / (24 * 365 * 15)) + (1 - np.exp(-dt / (24 * 365 * 15))) * 1.0, self.size)
             # 디트레이닝 / 분해
@@ -422,7 +424,7 @@ class Physiology:
             les = self.lesion_kind >= 2
             if les.any():
                 self.size[les] += (LES_FLOOR - self.size[les]) * (1 - np.exp(-dt * self.time_scale / (24 * 7 * LES_TAU_WK)))
-            self.size = np.clip(self.size, np.where(les, 0.3, 0.6), g.size_max)
+            self.size = _clip(self.size, np.where(les, 0.3, 0.6), g.size_max)
             # 중추 피로·수면
             self.cns *= np.exp(-dt / (6.0 if asleep else 24.0))
             self.sleep_debt = max(0.0, self.sleep_debt - dt) if asleep else self.sleep_debt + 0.5 * dt
@@ -460,7 +462,7 @@ class Physiology:
         if tot <= 1e-9:
             return
         up = min(up, tot)
-        self.glyco = np.clip(self.glyco + up * deficit / tot / np.maximum(cap, 1e-9), 0, 1)
+        self.glyco = _clip(self.glyco + up * deficit / tot / np.maximum(cap, 1e-9), 0, 1)
 
     def glycogen_g(self):
         return float((GLYCO_G_PER_KG * self.body.muscle_mass0 * self.growth * self.glyco).sum())
@@ -486,7 +488,7 @@ class Physiology:
 
     # ------------------------------------------------------------------ 디버그
     def boost_all(self, factor: float):
-        self.size = np.clip(self.size * factor, 0.6, max(self.body.genome.size_max, 4))
+        self.size = _clip(self.size * factor, 0.6, max(self.body.genome.size_max, 4))
         self.apply()
 
     def set_group_growth(self, g_index: int, value: float):

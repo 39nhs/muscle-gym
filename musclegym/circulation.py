@@ -22,6 +22,7 @@
 """
 from __future__ import annotations
 
+import math
 import numpy as np
 
 BEDS = ["brain", "coronary", "arms", "legs", "trunk", "splanchnic", "kidney", "other"]
@@ -73,7 +74,7 @@ LUSITROPY = 0.4   # 수축력 신호(contract)에 따른 수축·이완 시간 �
 
 class Circulation:
     def __init__(self, blood_ml: float = 5200.0):
-        self.dt = 0.0005
+        self.dt = 0.001                                      # 1 ms: 0.5 ms 와 1회 박출·혈압·역류율 차이 < 0.3 % (판막 질환 포함), 두 배 빠름
         n = B0 + NB
         self.V = np.zeros(n)
         self.P = np.zeros(n)
@@ -124,7 +125,8 @@ class Circulation:
         self.breath = 0.0             # 0 날숨 끝 ~ 1 들숨 끝
         self.icp = 10.0
         # 기록
-        self.n_hist = 6000
+        self._comp, self._floor, self._dV = np.zeros(NB), np.zeros(NB), None
+        self.n_hist = 3000
         self.hist = np.zeros((self.n_hist, 12))
         self.hk = 0
         self._sub = 0
@@ -219,8 +221,8 @@ class Circulation:
             Ees, v0, p0, lam = self.heart[ch]
             if ch in (LV, RV):
                 Ees = Ees * self.contract
-            x = V[ch] - v0
-            ped = p0 * (np.exp(lam * x) - 1)
+            x = float(V[ch] - v0)
+            ped = p0 * (math.exp(lam * x) - 1)
             P[ch] = e * Ees * x + (1 - e) * ped
         # 흉강 안 구획은 흉강 내압, 복강 장기는 복강 내압
         P[[LA, LV, RA, RV, PA, PV, AO]] += p_it
@@ -259,12 +261,13 @@ class Circulation:
         # 복강(내장·신장)은 장기 자체가 액체 기둥이라 정수압이 혈관 안팎에 같이 걸림 → 고임 거의 없음
         H = self.H * self.H_TRANSMURAL
         Hv = H * (1 - self.pump)
-        comp = np.zeros(NB)
+        comp = self._comp
+        comp[1] = 0.0
         comp[1] = 0.75 * ev * max(P[LV] - p_it, 0.0)          # 수축기 심근 압박 → 관상 혈류는 주로 확장기
         Qa = np.maximum(0.0, P[AO] - H - Pb - comp) / self.Ra
         down = np.full(NB, P[VC]) - Hv
         down[1] = P[RA]                                        # 관상정맥동 → 우심방
-        floor = np.zeros(NB)
+        floor = self._floor
         # 두개내압: 누우면 ~10, 서면 ~0 (뇌척수액도 같은 정수압 기둥, Gisolf 2004) → 뇌정맥은 그 아래로 못 내려감
         self.icp_eff = float(np.clip(self.icp - 0.4 * self.H[0], -5.0, 25.0))
         floor[0] = self.icp_eff
@@ -275,7 +278,9 @@ class Circulation:
         q_pv_la = (P[PV] - P[LA]) / self.R_pv_la
         q_vc_ra = max(0.0, P[VC] - P[RA]) / self.R_vc_ra
         q_pa_pv = (P[PA] - P[PV]) / self.R_pulm
-        dV = np.zeros_like(V)
+        dV = self._dV
+        if dV is None or dV.shape != V.shape:
+            dV = self._dV = np.zeros_like(V)
         dV[LA] = q_pv_la - Q[0]
         dV[LV] = Q[0] - Q[1]
         dV[AO] = Q[1] - Qa.sum()

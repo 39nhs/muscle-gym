@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .fastmath import clip as _clip
+
 RHO_G_MMHG = 1060 * 9.81 / 133.3     # 혈액 정수압 mmHg/m (~78)
 
 
@@ -74,7 +76,7 @@ class Autonomic:
         return 0.6 * self.S + 0.4 * min(1.0, self.adr)
 
     def P_rest(self):
-        return float(np.clip(0.6 + 0.012 * (self.h.vo2max - 40), 0.35, 0.85))
+        return float(_clip(0.6 + 0.012 * (self.h.vo2max - 40), 0.35, 0.85))
 
     def hr_intrinsic(self):
         return 118 - 0.57 * self.h.age
@@ -84,18 +86,18 @@ class Autonomic:
 
     def gut_motility(self):
         s = self.S_eff()
-        return float(np.clip((0.4 + 0.9 * self.P) * (1 - 0.8 * np.clip((s - 0.35) / 0.5, 0, 1)), 0.08, 1.5))
+        return float(_clip((0.4 + 0.9 * self.P) * (1 - 0.8 * _clip((s - 0.35) / 0.5, 0, 1)), 0.08, 1.5))
 
     def splanchnic(self):
-        return float(np.clip(1 - 0.75 * np.clip((self.S_eff() - 0.25) / 0.6, 0, 1), 0.2, 1.0))
+        return float(_clip(1 - 0.75 * _clip((self.S_eff() - 0.25) / 0.6, 0, 1), 0.2, 1.0))
 
     def renal(self):
-        return float(np.clip(1 - 0.65 * np.clip((self.S_eff() - 0.25) / 0.6, 0, 1), 0.3, 1.0))
+        return float(_clip(1 - 0.65 * _clip((self.S_eff() - 0.25) / 0.6, 0, 1), 0.3, 1.0))
 
     def skin_vasoconstrict(self):
         """운동 교감에 의한 피부 혈관 수축 배율 (더우면 열 확장이 이김)."""
-        heat = np.clip(self.h.T_core - 37.2, 0, 1)
-        return float(1 - 0.4 * np.clip((self.S_eff() - 0.3) / 0.6, 0, 1) * (1 - heat))
+        heat = _clip(self.h.T_core - 37.2, 0, 1)
+        return float(1 - 0.4 * _clip((self.S_eff() - 0.3) / 0.6, 0, 1) * (1 - heat))
 
     def can_void(self):
         return self.P > 0.3 and self.S_eff() < 0.55
@@ -106,23 +108,23 @@ class Autonomic:
     def brain_mod(self):
         """뇌 조절 지수 가감: 각성 역U자, 식곤증, 저혈당, 카페인."""
         ar = self.S_eff()
-        f = 0.04 * float(np.clip(1 - ((ar - 0.45) / 0.35) ** 2, -4, 1))
+        f = 0.04 * float(_clip(1 - ((ar - 0.45) / 0.35) ** 2, -4, 1))
         f = max(f, -0.15)
         f -= 0.1 * self.h.digest_load() * self.P
-        f -= 0.35 * float(np.clip((4.0 - self.G) / 1.5, 0, 1))
+        f -= 0.35 * float(_clip((4.0 - self.G) / 1.5, 0, 1))
         f += 0.03 * min(1.0, self.caffeine / 150)
         return f
 
     def anabolic_factor(self):
         ratio = self.testo / max(self.cortisol, 0.3)
-        return float(np.clip(0.88 + 0.12 * ratio + 0.03 * self.gh, 0.82, 1.1))
+        return float(_clip(0.88 + 0.12 * ratio + 0.03 * self.gh, 0.82, 1.1))
 
     def recovery_factor(self):
-        return float(np.clip(1.2 - 0.2 * self.cortisol, 0.7, 1.05))
+        return float(_clip(1.2 - 0.2 * self.cortisol, 0.7, 1.05))
 
     def hunger(self):
         h = self.h
-        return float(np.clip(0.12 * h.hours_since_meal - 0.7 * h.fullness() + 0.6 * np.clip((4.5 - self.G) / 1.5, 0, 1)
+        return float(_clip(0.12 * h.hours_since_meal - 0.7 * h.fullness() + 0.6 * _clip((4.5 - self.G) / 1.5, 0, 1)
                              + 0.1 * (1 - self.liver_gly / 110), 0, 1))
 
     # ------------------------------------------------------------------ 한 스텝
@@ -139,80 +141,80 @@ class Autonomic:
         if carotid is not None:      # 박동 순환 모델에서 측정한 경동맥동 압력 (설정점: 서서 쉴 때 ≈74)
             # 경동맥동(목 높이) + 대동맥궁(심장 높이) 압수용체를 함께: 서 있으면 경동맥 압력이 ~13 mmHg 낮음
             aortic = h.circ.beat["MAP"]
-            baro = float(np.clip((0.7 * (carotid - 80.0) + 0.3 * (aortic - 93.0)) / 25, -1, 1))
+            baro = float(_clip((0.7 * (carotid - 80.0) + 0.3 * (aortic - 93.0)) / 25, -1, 1))
         else:                        # 시간 경과(평균 모델): 자세·혈액량으로 추정
             dev = RHO_G_MMHG * (0.3 - head_dz) - 3.0 * max(0.0, h.dehydration_pct()) \
                 - 25 * max(0.0, 1 - h.blood_kg() / max(0.075 * h.body.lean_kg(), 1e-3))
-            baro = float(np.clip(dev / 40, -1, 1))
+            baro = float(_clip(dev / 40, -1, 1))
         bl = h.blood
-        hypox = float(np.clip((0.92 - bl.SaO2) / 0.2, 0, 1))
-        hcap = float(np.clip((bl.PaCO2 - 45) / 15, 0, 1))
+        hypox = float(_clip((0.92 - bl.SaO2) / 0.2, 0, 1))
+        hcap = float(_clip((bl.PaCO2 - 45) / 15, 0, 1))
         acid = bl.acid()
-        ex = float(np.clip((demand - 0.25) / 0.75, 0, 1.2))
-        heat = float(np.clip(h.T_core - 37.2, 0, 2) / 2)
-        cold = float(np.clip((33.0 - h.T_skin) / 5, 0, 1))
-        hypo = float(np.clip((3.9 - self.G) / 1.4, 0, 1))      # 역조절 호르몬 3.8, 자율 증상 3.2, 신경 저당 2.8 mmol/L (Mitrakou 1991)
-        vol = float(np.clip(h.dehydration_pct() / 5, 0, 1))
-        pain = float(np.clip(0.5 * ph.soreness.mean() + ph.injury.max() + h.joints.pain(), 0, 1))
-        caf = float(np.clip(self.caffeine / 300, 0, 1))
+        ex = float(_clip((demand - 0.25) / 0.75, 0, 1.2))
+        heat = float(_clip(h.T_core - 37.2, 0, 2) / 2)
+        cold = float(_clip((33.0 - h.T_skin) / 5, 0, 1))
+        hypo = float(_clip((3.9 - self.G) / 1.4, 0, 1))      # 역조절 호르몬 3.8, 자율 증상 3.2, 신경 저당 2.8 mmol/L (Mitrakou 1991)
+        vol = float(_clip(h.dehydration_pct() / 5, 0, 1))
+        pain = float(_clip(0.5 * ph.soreness.mean() + ph.injury.max() + h.joints.pain(), 0, 1))
+        caf = float(_clip(self.caffeine / 300, 0, 1))
         digest = h.digest_load()
-        bladder = float(np.clip((h.urine - 0.3) / 0.4, 0, 1))
-        stress = float(np.clip(self.stress_in, 0, 1))
-        over = float(np.clip(h.fullness() - 1.0, 0, 1))          # 과식 팽만 → 불편 (교감)
+        bladder = float(_clip((h.urine - 0.3) / 0.4, 0, 1))
+        stress = float(_clip(self.stress_in, 0, 1))
+        over = float(_clip(h.fullness() - 1.0, 0, 1))          # 과식 팽만 → 불편 (교감)
         sl = 1.0 if asleep else 0.0
         S_t = (0.12 + 0.45 * ex + 0.12 * central + 0.15 * metabo + 0.1 * heat + 0.25 * cold + 0.4 * hypo
                + 0.25 * vol + 0.6 * max(0.0, -baro) + 0.15 * pain + 0.25 * stress + 0.12 * caf + 0.08 * bladder
                + 0.1 * over - 0.07 * sl - 0.05 * digest * (1 - min(1.0, ex)) + 0.3 * hypox + 0.15 * hcap + 0.2 * acid)
         # 부교감 철회: 대사 요구 + 중추 명령 (힘을 주는 순간 몇 박 안에 심박이 오름 — 대사 입력은 산소 섭취를 따라 느림)
-        P_t = (self.P_rest() * (1 - np.clip(demand / 0.55 + 1.5 * max(0.0, central - 0.1), 0, 1)) * (1 - 0.3 * heat) + 0.35 * max(0.0, baro) - 0.35 * max(0.0, -baro)
+        P_t = (self.P_rest() * (1 - _clip(demand / 0.55 + 1.5 * max(0.0, central - 0.1), 0, 1)) * (1 - 0.3 * heat) + 0.35 * max(0.0, baro) - 0.35 * max(0.0, -baro)
                + 0.15 * digest + 0.15 * sl - 0.25 * stress - 0.15 * hypo - 0.1 * pain)
-        S_t, P_t = float(np.clip(S_t, 0, 1)), float(np.clip(P_t, 0, 1))
+        S_t, P_t = float(_clip(S_t, 0, 1)), float(_clip(P_t, 0, 1))
         self.drives = dict(운동=0.45 * ex, 중추명령=0.12 * central, 대사반사=0.15 * metabo, 더위=0.1 * heat, 추위=0.25 * cold,
                            저혈당=0.4 * hypo, 탈수=0.25 * vol, 압수용체=0.6 * max(0.0, -baro) - 0.35 * max(0.0, baro),
                            통증=0.15 * pain, 긴장=0.25 * stress, 카페인=0.12 * caf, 방광=0.08 * bladder, 과식=0.1 * over,
                            소화=-0.15 * digest, 수면=-0.15 * sl, 저산소=0.3 * hypox, 고탄산=0.15 * hcap, 산증=0.2 * acid)
-        tau_p_up = float(np.clip(80 - 1.2 * h.vo2max, 15, 60))
+        tau_p_up = float(_clip(80 - 1.2 * h.vo2max, 15, 60))
         self.S = _toward(self.S, S_t, dt, 4.0, 45.0)
         self.P = _toward(self.P, P_t, dt, tau_p_up, 3.0)
-        adr_t = float(np.clip(0.03 + 1.5 * max(0.0, self.S - 0.35) ** 1.2 + 0.6 * hypo + 0.3 * stress + 0.2 * caf, 0, 1.5))
+        adr_t = float(_clip(0.03 + 1.5 * max(0.0, self.S - 0.35) ** 1.2 + 0.6 * hypo + 0.3 * stress + 0.2 * caf, 0, 1.5))
         self.adr = _toward(self.adr, adr_t, dt, 30.0, 120.0)
         self.nor = _toward(self.nor, 0.1 + 0.9 * self.S, dt, 6.0, 60.0)
         se = self.S_eff()
         # ---- 심장·혈관
         hr = self.hr_intrinsic() * (1 + 1.1 * se) * (1 - 0.6 * self.P) + 2 * max(0.0, h.T_core - 37.0) + 5 * min(h.o2_debt, 3)
-        self.hr_target = float(np.clip(hr, 35, h.hr_max()))
-        self.sv = h.stroke_ml() * (1 + 0.2 * se) * (1 - 0.08 * heat) * (1 + 0.05 * float(np.clip(-head_dz, 0, 0.5)))
+        self.hr_target = float(_clip(hr, 35, h.hr_max()))
+        self.sv = h.stroke_ml() * (1 + 0.2 * se) * (1 - 0.08 * heat) * (1 + 0.05 * float(_clip(-head_dz, 0, 0.5)))
         self.co = h.hr * self.sv / 1000
-        vaso_heat = float(np.clip(h.T_core - 37.0, 0, 2)) * 0.4
+        vaso_heat = float(_clip(h.T_core - 37.0, 0, 2)) * 0.4
         # 말초저항: 교감 수축 × 정적 수축의 혈관 압박 ÷ 대사 요구에 따른 근육 혈관 확장 ÷ 더위 피부 확장
-        self.tpr = 18.6 * (1 + 0.35 * h.blood.htn) * (1 + 0.5 * (self.nor - 0.2)) * (1 + 0.5 * metabo) / (1 + 2.5 * float(np.clip(demand, 0, 1.2)) * (1 - 0.6 * metabo)) / (1 + vaso_heat)
-        self.map = float(np.clip(self.co * self.tpr, 45, 170))
+        self.tpr = 18.6 * (1 + 0.35 * h.blood.htn) * (1 + 0.5 * (self.nor - 0.2)) * (1 + 0.5 * metabo) / (1 + 2.5 * float(_clip(demand, 0, 1.2)) * (1 - 0.6 * metabo)) / (1 + vaso_heat)
+        self.map = float(_clip(self.co * self.tpr, 45, 170))
         pp = 40 * (self.sv / 70) * (1 + 0.4 * se) * (1 + h.blood.art_stiff)
         self.sys, self.dia = self.map + 2 * pp / 3, self.map - pp / 3
         self.rmssd = 5 + 70 * self.P ** 1.5
         # ---- 호흡
         vo2 = 0.25 + power_W / 348
-        ve_eq = 25 + 15 * float(np.clip((demand - 0.6) / 0.4, 0, 1.5))
+        ve_eq = 25 + 15 * float(_clip((demand - 0.6) / 0.4, 0, 1.5))
         self.ve = vo2 * ve_eq * (1 + 0.15 * stress)
-        self.rr = float(np.clip(12 + 26 * np.clip(demand, 0, 1.2) ** 1.6 + 3 * heat + 4 * stress - 2 * sl, 8, 55))
+        self.rr = float(_clip(12 + 26 * _clip(demand, 0, 1.2) ** 1.6 + 3 * heat + 4 * stress - 2 * sl, 8, 55))
         self.vt = self.ve / self.rr
         self.breath_phase = (self.breath_phase + self.rr / 60 * dt) % 1.0
         amp = 0.012 + 0.05 * min(1.0, self.vt / 2.5)
         self.diaphragm = amp * 0.5 * (1 - np.cos(2 * np.pi * self.breath_phase)) if dt < 5 else amp * 0.5
-        self.pupil = float(np.clip(3.0 + 4.0 * se - 1.5 * self.P, 2.0, 8.0))
+        self.pupil = float(_clip(3.0 + 4.0 * se - 1.5 * self.P, 2.0, 8.0))
         # ---- 내분비
         # 인슐린 = 내인성(베타세포 기능 × 분비 신호) + 주사한 외인성
         bc = bl.beta_cell
         met = h.met
         sec = met.insulin_secretion(self.G, dt, digest, self.P, se)     # 2상 + 1상 + 인크레틴 + 두뇌상 (metabolism.py)
-        self.ins_endo = _toward(self.ins_endo, float(np.clip(sec * bc, 0.0, 5.0 * bc)), dt, 240, 480)
+        self.ins_endo = _toward(self.ins_endo, float(_clip(sec * bc, 0.0, 5.0 * bc)), dt, 240, 480)
         self.insulin = self.ins_endo + bl.exo_insulin_rel()
         self.glucagon = _toward(self.glucagon, met.glucagon_target(self.G, hypo, ex, self.insulin), dt, 300, 600)
         circ = 0.5 + 0.5 * np.cos(2 * np.pi * ((clock_h % 24) - 8) / 24)
         cort_t = 0.55 + 0.6 * circ + 0.6 * se + 0.5 * hypo + 0.06 * max(0.0, ph.sleep_debt - 2) + 0.4 * ph.cns + 0.4 * pain
         self.cortisol = _toward(self.cortisol, cort_t, dt, 1800, 3600)
-        eb = float(np.clip(1 + ph.energy_balance() / 1500, 0.5, 1.2))
-        self.testo = _toward(self.testo, float(np.clip(ph.sleep_factor() * (0.8 + 0.2 * eb) - 0.15 * (self.cortisol - 1), 0.4, 1.3)),
+        eb = float(_clip(1 + ph.energy_balance() / 1500, 0.5, 1.2))
+        self.testo = _toward(self.testo, float(_clip(ph.sleep_factor() * (0.8 + 0.2 * eb) - 0.15 * (self.cortisol - 1), 0.4, 1.3)),
                              dt, 7200, 7200)
         self.sleep_h_acc = self.sleep_h_acc + dt_h if asleep else 0.0
         gh_t = 0.2 + (1.5 * np.exp(-((self.sleep_h_acc - 1.2) / 0.8) ** 2) if asleep else 0) + 0.8 * max(0.0, demand - 0.7)
@@ -221,7 +223,7 @@ class Autonomic:
         pool_g = self.G * 0.18 * self.pool_L()
         inflow = self.carb_abs; self.carb_abs = 0.0
         sens = met.sens_eff()                                              # 만성 + 코르티솔·성장호르몬·유리지방산·수면
-        hep_sens = float(np.clip(sens * (1 - 0.015 * max(0.0, bl.liver_fat - 5)), 0.1, 1.4))   # 지방간 → 간 인슐린 저항
+        hep_sens = float(_clip(sens * (1 - 0.015 * max(0.0, bl.liver_fat - 5)), 0.1, 1.4))   # 지방간 → 간 인슐린 저항
         hep_drive = (1 + 2.5 * max(0.0, self.glucagon - 1) + 1.5 * min(1.0, self.adr)) * (1 - 0.6 * min(1.0, self.insulin * hep_sens))
         brain = 0.0
         other = met.cho_ox_blood * dt_h                                    # 뇌 + 안정 조직의 탄수화물 산화 (연료 선택: metabolism.py)
@@ -238,7 +240,7 @@ class Autonomic:
         # 문맥 1차 통과: 흡수된 포도당의 일부는 바로 간에 저장
         first_pass = 0.4 * inflow * max(0.0, 1 - self.liver_gly / 110)
         inflow -= first_pass
-        glyco_room = float(np.clip(1 - ph.glyco.mean() ** 2 * 0.65, 0.05, 1))     # 꽉 차도 초과 저장(과보상) 여지
+        glyco_room = float(_clip(1 - ph.glyco.mean() ** 2 * 0.65, 0.05, 1))     # 꽉 차도 초과 저장(과보상) 여지
         musc = 12.0 * self.insulin * sens * (self.G / 5) * glyco_room * dt_h * met.disposal_factor() \
             * (1 + 1.5 * max(0.0, 0.8 - float(ph.glyco.mean())))       # 근육량·GLUT4·운동 후 감수성
         liv_up = 10.0 * self.insulin * hep_sens * max(0.0, self.G - 5.0) / 2 * max(0.0, 1 - self.liver_gly / 110) * dt_h
@@ -247,7 +249,7 @@ class Autonomic:
         met.dnl = dnl / max(dt_h, 1e-9) * 0.33 if dt_h > 0 else 0.0
         pool_g += inflow + liver_out - brain - other - exer - musc - liv_up - dnl
         pool_g = max(pool_g, 0.18 * self.pool_L() * 2.0)   # 바닥 2 mmol/L (비현실적 붕괴 방지)
-        self.liver_gly = float(np.clip(self.liver_gly - max(0.0, liver_out - gng) + liv_up + first_pass, 0, 110))
+        self.liver_gly = float(_clip(self.liver_gly - max(0.0, liver_out - gng) + liv_up + first_pass, 0, 110))
         self.G = pool_g / (0.18 * self.pool_L())
         self.gly_uptake += musc
         self.caffeine *= 0.5 ** (dt_h / 5.0)
@@ -255,7 +257,7 @@ class Autonomic:
         self.tremor = 0.006 + 0.02 * min(self.adr, 1.5) + 0.02 * caf + 0.03 * fatigue + 0.03 * hypo
         # ---- 장기별 상태 (표시용, 1 = 평소)
         self.organ = dict(심장=self.hr_target / max(self.hr_intrinsic(), 1), 위장운동=self.gut_motility(), 내장혈류=self.splanchnic(),
-                          신장혈류=self.renal(), 간당방출=hep_drive, 기관지=1 + 0.3 * se, 침=float(np.clip(self.P - 0.5 * se + 0.5, 0, 1.5)),
+                          신장혈류=self.renal(), 간당방출=hep_drive, 기관지=1 + 0.3 * se, 침=float(_clip(self.P - 0.5 * se + 0.5, 0, 1.5)),
                           동공=self.pupil, 피부혈관=self.skin_vasoconstrict())
 
     # ------------------------------------------------------------------ 식사 연동

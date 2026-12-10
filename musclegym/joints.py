@@ -94,6 +94,7 @@ class JointHealth:
             self.jids[k] = js
             self.dofs[k] = [int(m.jnt_dofadr[j]) for j in js]
         self.child = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, JOINTS[k][1]) for k in JKEYS]
+        self._mv_prev, self._macc = None, np.zeros((len(JKEYS), 3))
         # 순 관절 토크를 잴 자유도: 요추는 L5/S1 자체(굴곡-신전·측굴·회전 3축)만. 위 분절(L4/L5…L1/L2)은 결합 종속이라
         # 같이 노름하면 다른 높이의 근육 토크가 겹쳐 세어짐 (데드리프트 40 kg: 분절 합 283 Nm vs L5/S1 171 Nm)
         self.tdofs = dict(self.dofs)
@@ -161,8 +162,17 @@ class JointHealth:
             forces.append((b1, -Fw))
         self.contact_forces = forces
         ext = np.zeros(len(JKEYS))
+        # 관성 성분: 관절 아래 부분의 질량중심 가속도 (부분 운동량 미분, 0.05 s 평활). 반력 R = m·a − m·g − Σ외력.
+        # 예전에는 정역학(m·a 생략)이라 빠른 반복·착지에서 접촉력을 낮게 셈. 지지 구속의 '모멘트'는 Newton 법칙상
+        # 관절 반력(힘)에 들어가지 않음 — 근육이 낼 모멘트를 대신 냈는지는 근육 성분(qfrc_actuator)에 이미 반영됨
+        mujoco.mj_subtreeVel(m, d)
+        mv = d.subtree_linvel[self.child] * m.body_subtreemass[self.child][:, None]
+        if self._mv_prev is not None and dt > 0:
+            acc = (mv - self._mv_prev) / dt
+            self._macc += (acc - self._macc) * (1 - np.exp(-dt / 0.05))
+        self._mv_prev = mv.copy()
         for gi, b in enumerate(self.child):
-            Fv = -m.body_subtreemass[b] * g
+            Fv = -m.body_subtreemass[b] * g + self._macc[gi]
             for bb, f in forces:
                 if bb in self.sub[gi]:
                     Fv = Fv - f
