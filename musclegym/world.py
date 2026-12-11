@@ -16,6 +16,7 @@ from .physiology import Physiology
 from .poses import ACT_BY_KEY, ACTIVITIES, Activity, expand, root_quat
 from . import technique as _technique
 TIP_ZMP, TIP_T = float(os.environ.get("MG_TIPZ", "1.5")), float(os.environ.get("MG_TIPT", "0.2"))   # 발이 바닥을 당길 수 없음: 실제 압력중심이 발 밖 1.5 배로 0.2 초 → 발 구속 풀림
+REACT_DELAY = 0.15       # 예상 못 한 밀림에 대한 반응 지연 s (긴 잠복 반사 ~50–100 ms, 의도적 ~150 ms)
 GH_RS = 0.01          # 상완골두 미끄럼 행 가중 배율: 작은 전단은 수동 구조(관절낭·음압)가 받음 — 30 이면 서 있기만 해도 극상근·대원근이 전단을 0 으로 맞추느라 +2 W (37 W)
 GH_KP = 40.0          # 상완골두 위치 추종 이득 (팔다리 150 의 약 1/4)
 
@@ -157,7 +158,7 @@ class World:
         self.grind = True              # 계획 시계 (GRIND_*)
         # 검증한 스쿼트 계열만. 오버헤드 프레스는 맨 위(어깨 들어올림 끝 범위 — 어깨뼈가 팔 올림에 고정 비율로 묶인 모델 한계)에서
         # 느려지면 목표가 잠금 자세에 머무는 동안 팔이 내려와 1회 뒤 멈춤 (시계 고정이면 3회)
-        self.grind_acts = ("squat", "back_squat", "front_squat", "goblet_squat")
+        self.grind_acts = ("squat", "back_squat", "front_squat", "goblet_squat", "pushup")   # 푸시업: 연순응 관절이 늦어 바닥 78 % 에서 되돌아 0 회였음 → 계획 시계로 3 회 / 12 s
         self.t_plan = 0.0
         self.plan_rate = 1.0
         self._stall_t = 0.0
@@ -221,6 +222,8 @@ class World:
         self.best_hold = 0.0
         self.fail_time = 0.0
         self.status = ""
+        self.perturbs: list = []
+        self._pert_prev = np.zeros(m.nv)
         self.fall_physics = True        # 붕괴 판정 뒤 바닥 지지 구속을 풀어 실제로 넘어짐 (False = 예전처럼 손발 고정)
         self.result = ""
         self.pose_err = 0.0
@@ -328,6 +331,8 @@ class World:
 
         mujoco.mj_resetData(m, d)
         self._sp_val = 0.0                                  # qfrc_applied 가 0 으로 지워짐 → 누적 외력 기록도 0
+        self.perturbs = []
+        self._pert_prev = np.zeros(m.nv)
         self._hp_val = np.zeros(2)
         if self.lig is not None:
             self.lig.refresh_range()
@@ -550,10 +555,43 @@ class World:
 
     def _apply_joint_passive(self, d):
         """인대·관절낭 끝범위 저항 + 어깨 관절와상완 미끄럼(탈구) 힘 (ligament.py, glenohumeral.py). 물리 스텝마다."""
+        c = self.ctrl
+        if c.hidden_applied is None or len(c.hidden_applied) != self.m.nv:
+            c.hidden_applied = np.zeros(self.m.nv)
+        c.hidden_applied[:] = 0.0
         if self.lig is not None:
             self.lig.apply(d)
         if self.gh is not None:
             self.gh.apply(d)
+        self._apply_perturb(d)
+
+    def perturb(self, body: str, force, duration: float = 0.3, unexpected: bool = True):
+        """바깥에서 미는 힘 (월드 N, 몸 질량중심에). unexpected 면 처음 REACT_DELAY 초 동안 제어기 계획이 모름 —
+        사람은 예상 못 한 밀림에 긴 잠복 반사 ~50–100 ms, 의도적 반응 ~150 ms 뒤에야 맞섬. 예전 시험처럼 qfrc_applied 에 바로 넣으면
+        계획이 처음부터 정확히 알고 맞서서 실제보다 잘 버팀."""
+        b = self.gm.body(body) if isinstance(body, str) else int(body)
+        self.perturbs.append(dict(b=b, F=np.asarray(force, float), t0=self.t_act, dur=float(duration),
+                                  hide=REACT_DELAY if unexpected else 0.0))
+
+    def _apply_perturb(self, d):
+        m = self.m
+        qf = np.zeros(m.nv)
+        hid = np.zeros(m.nv)
+        keep = []
+        for p_ in self.perturbs:
+            age = self.t_act - p_["t0"]
+            if age > p_["dur"]:
+                continue
+            keep.append(p_)
+            f = np.zeros(m.nv)
+            mujoco.mj_applyFT(m, d, p_["F"], np.zeros(3), d.xipos[p_["b"]], p_["b"], f)
+            qf += f
+            if age < p_["hide"]:
+                hid += f
+        self.perturbs = keep
+        d.qfrc_applied[:] += qf - self._pert_prev
+        self._pert_prev = qf
+        self.ctrl.hidden_applied += hid
 
     def _apply_grip_lock(self, d):
         """두 손으로 쥔 봉이 전완 회전을 붙잡는 반력 (qfrc_applied, 회전 스프링·감쇠). 기준 각도 = 키프레임 목표 (그 그립으로 봉을 쥠).
@@ -1041,6 +1079,10 @@ class World:
         zground = float(np.mean([self.support_center(s)[2] for s in welds]))
         h = max(0.05, com[2] - zground)
         zmp = com[:2] - h / max(g + self._com_acc[2], 1.0) * self._com_acc[:2]
+        self.zmp_est = np.array([zmp[0], zmp[1], zground])          # 예전 추정 (무게중심 가속도만 — 다른 외력 모름)
+        cop = self._root_cop(welds)
+        if cop is not None and os.environ.get("MG_ZMPEST") != "1":
+            zmp = cop                                                # 실제 압력중심 (지지 구속·접촉이 몸에 준 힘의 합)
         self.zmp = np.array([zmp[0], zmp[1], zground])
         lim = np.mean([self.cop_limit_hand if s.startswith("hand") else self.cop_limit_foot for s in welds])
         dist = _dist_to_hull(zmp, pts)
@@ -1216,6 +1258,22 @@ class World:
             # 줄어(906 N → 테두리 저항 ~320 N) 바닥을 짚는 순간 빠졌음
             self.result = self.result or "실패 (균형 잃고 넘어짐)"
             self._tip_t = 0.0
+
+    def _root_cop(self, sup):
+        """실제 압력중심 (월드 xy) — 바깥 지지 합력·합모멘트(qfrc_constraint[0:6])가 지지면 높이와 만나는 점. 지지가 거의 안 눌리면 None."""
+        d = self.d
+        root = self.gm.root_body
+        qc = d.qfrc_constraint[:6]
+        F = qc[:3]
+        M = d.xmat[root].reshape(3, 3) @ qc[3:6]
+        pts = np.array([self.support_center(s_) for s_ in sup])
+        if np.ptp(pts[:, 2]) > 0.05:
+            return None                                  # 지지 높이가 다르면(푸시업: 평행봉 손 + 바닥 발) 한 평면 교점이 안 맞음 → 추정 사용
+        o = pts.mean(axis=0)
+        Mo = M + np.cross(d.xpos[root] - o, F)
+        if F[2] < 0.05 * self.gm.total_mass * 9.81 * max(self.gravity_scale, 0.1):
+            return None
+        return np.array([o[0] - Mo[1] / F[2], o[1] + Mo[0] / F[2]])
 
     def _true_cop_ratio(self, sup):
         """실제 압력중심: 바깥 지지(바닥 접촉 + 발 구속 용접)가 몸에 준 힘을 루트(골반 자유 관절)에서 본 합력·합모멘트
@@ -1428,6 +1486,8 @@ class World:
                 self._grip_check(dtc)
                 if self.gh is not None:
                     self.gh.update(dtc)
+                if self.lig is not None:
+                    self.lig.check(dtc)
                 self._evaluate(dtc)
                 self._tip_check(dtc)
                 self._collapse_check(dtc)

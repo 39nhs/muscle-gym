@@ -20,6 +20,7 @@ import numpy as np
 
 LIG_K_FRAC = 0.3      # 처음 기울기 = 근육 최대 토크 합 × 0.3 / rad
 LIG_B = float(os.environ.get("MG_LIGB", "25"))          # 지수 /rad (12 면 무릎이 50 kg 스쿼트 잠금에서 ~10° 과신전 → 백스쿼트 50 kg 2 → 1 회)
+LIG_RUPTURE = 0.4              # 인대 토크가 근육 최대 토크 합의 40 % 를 0.1 초 넘으면 파열 (조정값 — 무릎 237 · 팔꿈치 33 Nm; 보통 운동 최대 0.28)
 LAX_SHIFT = np.radians(8.0)   # 인대 느슨함 1 일 때 저항 시작이 밀리는 각도
 
 
@@ -121,6 +122,33 @@ class Ligaments:
         for i in range(2):
             out[self._er_idx[i]] = ER_TEAR_SHIFT * float(jh.gh_er_tear[i])
         return out
+
+    def check(self, dt):
+        """파열: 끝범위 인대 토크가 그 자유도 근육 최대 토크 합의 LIG_RUPTURE 배를 0.1 초 넘게 넘으면 (손·손가락 제외) 그 관절 인대 파열
+        → 염좌 0.9 · 부종 · 느슨함 +1 (저항 시작이 LAX_SHIFT 만큼 바깥으로; 어깨 앞 관절낭은 glenohumeral.py 가 따로 713 N 로)."""
+        w = self.w
+        jh = getattr(getattr(w, "h", None), "joints", None)
+        if jh is None or w.phys.no_injury or w.phys.god_mode:
+            return
+        from .joints import JKEYS, JOINTS
+        if not hasattr(self, "_rupt_ok"):
+            light = set(getattr(w, "light_dofs", []))       # 손가락·손목: 근육 용량이 작아 비율이 불안정, 봉을 쥘 때 끝에 닿음
+            self._rupt_ok = np.array([int(d_) not in light for d_ in self.dof])
+        over = (np.abs(self.torque) > LIG_RUPTURE * self.cap) & self._rupt_ok
+        self._over_t = np.where(over, getattr(self, "_over_t", np.zeros(len(self.jids))) + dt, 0.0)
+        for i in np.nonzero(self._over_t > 0.1)[0]:
+            k = self.joint_key[i]
+            if k is None or k not in JKEYS:
+                continue
+            gi = JKEYS.index(k)
+            if jh.sprain[gi] >= 0.85:
+                continue
+            jh.sprain[gi] = 0.9
+            jh.lax[gi] = min(1.0, jh.lax[gi] + 1.0)
+            jh.effusion[gi] += 25.0
+            w.log(f"{JOINTS[k][2]} 인대 파열! ({self.names[i]} 끝범위 저항 {abs(self.torque[i]):.0f} Nm > 근육 최대의 {LIG_RUPTURE:.0%})")
+            w.result = w.result or "부상"
+            self._over_t[i] = 0.0
 
     def reset(self):
         self.val = np.zeros(len(self.jids))

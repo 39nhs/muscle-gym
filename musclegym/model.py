@@ -327,6 +327,27 @@ def soft_tissue_contacts(m):
         m.geom_priority[g] = 1
 
 
+# 위팔세갈래 긴갈래: 상완골두 높이의 위팔뼈 경유점(P1b)이 회전축에서 4.2 cm (뒤 3.6 · 안쪽 2.1 cm) 떨어져 있어 위팔을 돌리면 경로가
+# 축 둘레로 휩쓸림 → 어깨 회전 모멘트암 ±24–35 mm (중립 외회전 19 Nm, 외회전 자리 내회전 18 Nm). 실제 긴갈래는 관절와 아래 결절에서
+# 상완골두 '아래'를 지나 위팔뼈와 거의 나란히 내려가 회전 모멘트암이 작음 (회전 모멘트암 연구들에 아예 안 실림; 견갑하근 최대 24 mm).
+# → P1b 의 축 수직 성분을 TRI_VIA_KEEP 배로 (긴 축 성분은 그대로)
+TRI_VIA_KEEP = float(os.environ.get("MG_TRIVIA", "0.4"))
+
+
+def fix_trilong_via(m):
+    if TRI_VIA_KEEP >= 1.0:
+        return
+    for side in ("r", "l"):
+        s_ = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, f"TRIlong_TRIlong-P1b_{side}")
+        j = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"shoulder_rot_{side}")
+        if s_ < 0 or j < 0:
+            continue
+        u = m.jnt_axis[j] / np.linalg.norm(m.jnt_axis[j])
+        p = m.site_pos[s_].copy()
+        along = (p @ u) * u
+        m.site_pos[s_] = along + TRI_VIA_KEEP * (p - along)
+
+
 def scapular_lengthrange(m):
     """새 근육의 길이 범위: 어깨 거상 0–180° × 면각 −30–120° 에서 잰 최소·최대 MTU 길이 (MuJoCo 근육은 이 범위가 근섬유
     0.75–1.05 L0 가 되도록 L0 를 정함 → 팔을 내리면 길고, 머리 위에서 짧음). 결합 관절은 다항식으로 맞춤."""
@@ -486,6 +507,7 @@ def build() -> GameModel:
     align_biceps_length(m)
     scapular_lengthrange(m)
     fix_rotator_cuff_f0(m)
+    fix_trilong_via(m)
     soft_tissue_contacts(m)
     d = mujoco.MjData(m)
     gm = GameModel(m=m, d=d)
