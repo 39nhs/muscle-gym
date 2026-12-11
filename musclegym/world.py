@@ -1209,10 +1209,11 @@ class World:
         self.cop_ratio = zr
         self._tip_t = getattr(self, "_tip_t", 0.0) + dt if zr > TIP_ZMP else 0.0
         if self._tip_t > TIP_T:
-            self.log(f"균형을 잃고 넘어짐 (실제 압력중심이 발 밖 {zr:.1f} 배) — 발이 바닥을 붙잡을 수 없음")
+            self.log("균형을 잃고 넘어짐 (" + (f"실제 압력중심이 발 밖 {zr:.1f} 배" if zr < 90 else "발이 바닥에서 들림") + ") — 발이 바닥을 붙잡을 수 없음")
             for s_ in list(sup):
                 self.release(s_)
-            self.gave_up = True
+            # 힘을 빼지 않음(gave_up 아님): 넘어지는 사람은 반사적으로 몸을 굳혀 버팀 (보호 동시수축). 힘을 빼면 어깨 압박이
+            # 줄어(906 N → 테두리 저항 ~320 N) 바닥을 짚는 순간 빠졌음
             self.result = self.result or "실패 (균형 잃고 넘어짐)"
             self._tip_t = 0.0
 

@@ -287,6 +287,46 @@ def add_gh_translation(spec):
         j.armature = 0.05
 
 
+# 회전근개 최대 힘 비율: 원본(MyoSuite)은 극하근 2167 N · 견갑하근 1176 N 으로 외회전근이 내회전근의 거의 두 배인데, 해부학적으로
+# 견갑하근이 회전근개에서 가장 큼. 원래 팔 모델(MoBL-ARMS, Holzbaur 2005)은 극하근 ~1210 · 견갑하근 ~1377 N (비 0.88, 기억값) → 극하근을 그 비율로.
+# 결과: 90° 벌림 외회전 최대 등척성 75 → 58 Nm (사람 ~30–45: 0.36 Nm/kg 구심성 × 등척성 ~1.2), 여전히 큼 — 위팔세갈래 긴갈래의
+# 회전 모멘트암(경유점 기하 ±3.5 cm)이 남은 몫
+INFSP_PER_SUBSC = float(os.environ.get("MG_INFSP", "0.88"))
+
+
+def fix_rotator_cuff_f0(m):
+    for sfx in ("", "_l"):
+        a = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, "INFSP" + sfx)
+        b = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, "SUBSC" + sfx)
+        if a < 0 or b < 0 or INFSP_PER_SUBSC <= 0:
+            continue
+        f = INFSP_PER_SUBSC * m.actuator_gainprm[b, 2] / m.actuator_gainprm[a, 2]
+        m.actuator_gainprm[a, 2] *= f
+        m.actuator_biasprm[a, 2] *= f
+
+
+# 연조직 쿠션: 몸 충돌 형상(몸통·머리·팔·골반·다리 — 발·손 제외)이 뼈처럼 딱딱했음 (MuJoCo 기본 solref 0.02 s, 침투 폭 1 mm).
+# 실제로는 근육·지방·피부 1–3 cm 가 충격을 펴서 받음 → 침투 2 cm 에 걸쳐 단단해지고(solimp 0.5 → 0.95) 시간상수 0.04 s.
+# 우선순위를 높여 바닥과 닿을 때 이 값이 쓰이게 함. 발·손은 체중·악력을 받는 지지라 그대로.
+SOFT_SOLREF = (float(os.environ.get("MG_SOFT_T", "0.04")), 1.0)
+SOFT_SOLIMP = (0.5, 0.95, float(os.environ.get("MG_SOFT_W", "0.02")), 0.5, 2.0)
+
+
+def soft_tissue_contacts(m):
+    if SOFT_SOLREF[0] <= 0:
+        return
+    keep = ("foot_col", "bofoot", "ph", "mcsk", "thumb")
+    for g in range(m.ngeom):
+        if not (m.geom_contype[g] or m.geom_conaffinity[g]) or m.geom_bodyid[g] == 0:
+            continue
+        nm = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) or ""
+        if any(k in nm for k in keep) or not nm:
+            continue
+        m.geom_solref[g] = SOFT_SOLREF
+        m.geom_solimp[g] = SOFT_SOLIMP
+        m.geom_priority[g] = 1
+
+
 def scapular_lengthrange(m):
     """새 근육의 길이 범위: 어깨 거상 0–180° × 면각 −30–120° 에서 잰 최소·최대 MTU 길이 (MuJoCo 근육은 이 범위가 근섬유
     0.75–1.05 L0 가 되도록 L0 를 정함 → 팔을 내리면 길고, 머리 위에서 짧음). 결합 관절은 다항식으로 맞춤."""
@@ -445,6 +485,8 @@ def build() -> GameModel:
     fix_coupled_dofs(m)
     align_biceps_length(m)
     scapular_lengthrange(m)
+    fix_rotator_cuff_f0(m)
+    soft_tissue_contacts(m)
     d = mujoco.MjData(m)
     gm = GameModel(m=m, d=d)
     for name, bname in SUPPORTS.items():

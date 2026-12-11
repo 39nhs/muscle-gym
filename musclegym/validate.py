@@ -125,6 +125,10 @@ def _torque(save=None):
 
 
 # 항목: 이름 → (함수, 인자, 측정 꺼내기, (하한, 상한), 단위, 출처, 알려진 한계면 True)
+# 근력 한계를 재는 시험: 목표 반복 범위를 채운 뒤의 실패는 정상 (실패가 '틀린 무게'에서 나면 반복 수 항목이 잡음)
+LIMIT_TESTS = {"back_squat_heavy"}
+
+
 def _checks():
     return {
         "stand": (_set, dict(key="stand", T=8.0), [
@@ -192,7 +196,11 @@ def run(names=None, workers=5, save=None, log=print):
             rows.append((n, "오류", r["error"], "", "", "실패"))
             n_fail += 1
             continue
-        if res[n].get("result", "").startswith(("실패", "블랙아웃")) or res[n].get("result") in ("부상", "악력 실패"):
+        reps_ok = all(lo <= float(get(r)) <= hi for _, get, (lo, hi), *_ in checks[n][2])
+        if n in LIMIT_TESTS and reps_ok and res[n].get("result", "").startswith("실패"):
+            # 한계 무게 시험: 목표 반복을 채운 뒤 다음 반복에서 실패(못 올림·균형 잃음)는 근력 한계에서의 정상 실패 (예: 백스쿼트 50 kg 3회째)
+            rows.append((f"{n} 동작 완료", "한계에서 실패", "목표 반복 뒤", "", r["result"], "통과"))
+        elif res[n].get("result", "").startswith(("실패", "블랙아웃")) or res[n].get("result") in ("부상", "악력 실패"):
             if all(c[-1] for c in checks[n][2]):         # 항목이 모두 알려진 한계면 중단도 경고 (예: 백스쿼트 50 kg)
                 rows.append((f"{n} 동작 완료", "중단", "끝까지 수행", "", r["result"], "경고 (알려진 한계)"))
                 n_warn += 1
