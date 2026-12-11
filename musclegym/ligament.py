@@ -89,7 +89,7 @@ class Ligaments:
             q = d.qpos[self.adr]
             shift = self._lax_shift()
             e_hi = q - (self.hi + shift)
-            e_lo = (self.lo - shift) - q
+            e_lo = (self.lo - shift - self._tear_shift()) - q
             B = LIG_B
             t_hi = np.where(e_hi > 0, -self.K * np.expm1(np.minimum(B * e_hi, 30.0)) / B, 0.0)
             t_lo = np.where(e_lo > 0, self.K * np.expm1(np.minimum(B * e_lo, 30.0)) / B, 0.0)
@@ -108,6 +108,19 @@ class Ligaments:
         from .joints import JKEYS
         lax = np.array([jh.lax[JKEYS.index(k)] if k in JKEYS else 0.0 for k in self.joint_key])
         return LAX_SHIFT * np.clip(lax, 0.0, 1.0)
+
+    def _tear_shift(self):
+        """앞 관절낭이 찢어진 어깨: 외회전·수평 외전(아래 끝) 저항이 바깥으로 (glenohumeral.ER_TEAR_SHIFT)."""
+        jh = getattr(getattr(self.w, "h", None), "joints", None)
+        if jh is None or not hasattr(jh, "gh_er_tear") or not jh.gh_er_tear.any():
+            return 0.0
+        if not hasattr(self, "_er_idx"):
+            self._er_idx = [[self.names.index(f"{n}_{s}") for n in ("shoulder_rot", "elv_angle") if f"{n}_{s}" in self.names] for s in "rl"]
+        from .glenohumeral import ER_TEAR_SHIFT
+        out = np.zeros(len(self.jids))
+        for i in range(2):
+            out[self._er_idx[i]] = ER_TEAR_SHIFT * float(jh.gh_er_tear[i])
+        return out
 
     def reset(self):
         self.val = np.zeros(len(self.jids))

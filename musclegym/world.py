@@ -15,6 +15,7 @@ from .body import Body, Genome
 from .physiology import Physiology
 from .poses import ACT_BY_KEY, ACTIVITIES, Activity, expand, root_quat
 from . import technique as _technique
+TIP_ZMP, TIP_T = float(os.environ.get("MG_TIPZ", "1.5")), float(os.environ.get("MG_TIPT", "0.2"))   # 발이 바닥을 당길 수 없음: 실제 압력중심이 발 밖 1.5 배로 0.2 초 → 발 구속 풀림
 GH_RS = 0.01          # 상완골두 미끄럼 행 가중 배율: 작은 전단은 수동 구조(관절낭·음압)가 받음 — 30 이면 서 있기만 해도 극상근·대원근이 전단을 0 으로 맞추느라 +2 W (37 W)
 GH_KP = 40.0          # 상완골두 위치 추종 이득 (팔다리 150 의 약 1/4)
 
@@ -1194,6 +1195,48 @@ class World:
         else:
             self._stall_t = max(0.0, self._stall_t - dt)
 
+    def _tip_check(self, dt):
+        """발은 바닥을 당길 수 없음: 두 발로만 선 몸의 실제 압력중심(_true_cop_ratio)이 발 밖으로 크게(1.5 배) 0.2 초 넘게 나가 있으면
+        발 용접이 바닥을 '당겨' 몸을 붙잡고 있는 것 → 실제처럼 발 구속을 풀어 넘어지게 둠 (판정이 아니라 물리; 포즈 시연 중에도).
+        예전에는 이 경우에도 발이 붙어 있어, 손을 옆에서 200 N 으로 밀면 ZMP 26 배에도 몸이 서 있고 힘이 전부 어깨로 갔음."""
+        if not self.fall_physics or self.phys.god_mode or self.t_act < 0.5:
+            return
+        sup = self.active_supports
+        if not sup or not all(s_.startswith("foot") for s_ in sup) or self.bike is not None:
+            self._tip_t = 0.0
+            return
+        zr = self._true_cop_ratio(sup)
+        self.cop_ratio = zr
+        self._tip_t = getattr(self, "_tip_t", 0.0) + dt if zr > TIP_ZMP else 0.0
+        if self._tip_t > TIP_T:
+            self.log(f"균형을 잃고 넘어짐 (실제 압력중심이 발 밖 {zr:.1f} 배) — 발이 바닥을 붙잡을 수 없음")
+            for s_ in list(sup):
+                self.release(s_)
+            self.gave_up = True
+            self.result = self.result or "실패 (균형 잃고 넘어짐)"
+            self._tip_t = 0.0
+
+    def _true_cop_ratio(self, sup):
+        """실제 압력중심: 바깥 지지(바닥 접촉 + 발 구속 용접)가 몸에 준 힘을 루트(골반 자유 관절)에서 본 합력·합모멘트
+        (qfrc_constraint[0:6] — 관절 한계·결합 같은 몸 안 구속은 루트에 0) → 그 합력이 바닥면과 만나는 점.
+        ZMP 추정(무게중심 가속도만)과 달리 손을 미는 힘 같은 다른 외력이 있을 때도 맞고, 용접이 바닥을 '당기는' 몫도 들어감
+        (cfrc_ext 는 접촉만 있어 늘 발 안으로 나왔음). 비율 = 지지 다각형 밖 거리 ÷ 발 허용 반경."""
+        m, d = self.m, self.d
+        root = self.gm.root_body
+        qc = d.qfrc_constraint[:6]
+        F = qc[:3].copy()                                       # 월드 좌표 힘
+        R = d.xmat[root].reshape(3, 3)
+        M = R @ qc[3:6]                                         # 자유 관절 회전 자유도 = 루트 몸 좌표 토크 → 월드
+        pr = d.xpos[root]
+        pts = np.array([self.support_center(s_) for s_ in sup])
+        o = pts.mean(axis=0)
+        Mo = M + np.cross(pr - o, F)
+        if F[2] < 0.05 * self.gm.total_mass * 9.81:
+            return 99.0
+        cop = np.array([o[0] - Mo[1] / F[2], o[1] + Mo[0] / F[2]])
+        self.cop = np.array([cop[0], cop[1], o[2]])
+        return float(_dist_to_hull(cop, pts[:, :2]) / self.cop_limit_foot)
+
     def _collapse_check(self, dt):
         """넘어짐·자세 붕괴 감지: 균형(ZMP)이 지지면 밖으로 크게(2.5배) 나가거나 자세 오차가 60° 넘는 상태가 1초 이상이면
         세트 실패로 보고 힘을 뺌 (자세 오차 기준 60°). 실제 사람은 실패하면 버티기를 멈춤 — 안 그러면 넘어진 채 최대 힘으로 버둥거려
@@ -1385,6 +1428,7 @@ class World:
                 if self.gh is not None:
                     self.gh.update(dtc)
                 self._evaluate(dtc)
+                self._tip_check(dtc)
                 self._collapse_check(dtc)
                 if self.bike is not None:
                     self.bike.update(self, dtc)

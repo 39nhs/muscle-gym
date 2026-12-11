@@ -62,6 +62,7 @@ class JointHealth:
         self.gh_capsule = np.ones(2)   # 앞 관절낭 강성 배율: 탈구 때 늘어나거나 찢어짐
         self.gh_disloc = np.zeros(2)   # 1 = 지금 빠져 있음
         self.gh_count = np.zeros(2)    # 탈구 횟수
+        self.gh_er_tear = np.zeros(2)  # 1 = 앞 관절낭 파열 (외회전 끝 구속 약함)
         self.sprain = np.zeros(n)      # 염좌 정도
         self.effusion = np.zeros(n)    # 부종 ml
         self.creep = 0.0               # 허리 끝범위 크리프 (지연성 담)
@@ -386,7 +387,7 @@ class JointHealth:
             self.guard[k] *= 0.8
         self.events.append(f"스트레칭 {minutes}분 → 가동범위 +{self.flex_train*100:.1f}% (누적)")
 
-    KEYS = ("gh_labrum", "gh_capsule", "gh_disloc", "gh_count", "comp", "cart", "lax", "sprain", "effusion", "tendon_cap", "tendon_dam", "flex", "flex_train", "beighton", "rib_gap",
+    KEYS = ("gh_labrum", "gh_capsule", "gh_disloc", "gh_count", "gh_er_tear", "comp", "cart", "lax", "sprain", "effusion", "tendon_cap", "tendon_dam", "flex", "flex_train", "beighton", "rib_gap",
             "cramp_trait", "acute", "chronic", "creep")
 
     def to_dict(self):

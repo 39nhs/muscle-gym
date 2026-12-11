@@ -298,8 +298,11 @@
 | 항목 | 문헌 값 | 모델 | 출처 |
 |---|---|---|---|
 | 관절 수동 모멘트 | 가동범위 끝에서 이중 지수로 급증 | 끝 넘어 τ = −K(e^{25e} − 1)/25, K = 0.3 × 근육 최대 토크 합 | Riener & Edrich 1999 *J Biomech* · Silder 2007 (기억, 원문 재확인 안 함) |
-| 오목면 압박 안정비 | 밀어내는 힘 ÷ 압박력 앞쪽 ~0.3–0.6, 관절순 제거 시 ~20 % 감소 | 0.55 (테두리 높이 3.5 mm, 10 mm 앞) | Lippitt & Matsen 1993 *Clin Orthop* (기억) |
-| 관절와 깊이 | 뼈만 앞뒤 ~2.5 mm · 위아래 ~9 mm, 관절순이 깊이를 ~50 % 더함 | 앞 미끄럼만 (위아래는 더 깊어 축에서 뺌) | Howell & Galinat 1989 *Clin Orthop* (기억) |
+| 오목면 압박 안정비 | 50 N 압박이 ~30 N 버팀 (아래쪽), 위아래가 앞뒤보다 안정, 관절순 제거 시 ~20 % 감소; 앞쪽 균형 안정각 18° (≈ 0.32) | 0.35 (앞쪽 깊이 2.2 mm, 10 mm 앞) | Lippitt 1993 · Matsen 1994 — [UW 정리](https://orthop.washington.edu/patient-care/articles/shoulder/mechanics-of-glenohumeral-instability.html) |
+| 관절와 유효 깊이 | 사체 10 어깨 평균: 위 4.8 · 아래 4.9 · 앞 2.2 · 뒤 2.1 mm | 앞 2.2 mm, 위아래는 더 깊어 축에서 뺌 | [UW 오목면 압박](https://orthop.washington.edu/patient-care/articles/shoulder/concavity-compression.html) |
+| 관절 내 음압 · 관절낭 강도 | 음압 안정력 ~146 N (Habermeyer), 하관절와상완 인대 평균 파단 713 N (Stefko), 관절낭 전체 견인 파열 2000 N (Kaltsas) | 기본 압박 150 N, 관절낭 파열 713 N | UW 정리 (위) |
+| 외회전 근력 | 90° 거상 등척성 ~100 N (손잡이 동력계, 아래팔) ≈ 25–30 Nm | 모델은 외회전 토크 ~68 Nm 까지 버팀 (차이 남음) | [PMC8962062](https://pmc.ncbi.nlm.nih.gov/articles/PMC8962062) 계열 검색 요약 |
+| 외회전 위치 탈구 하중 (사체) | 90° 외전·최대 외회전에서 도르래 하중 평균 ~124 N 에 탈구 (Latarjet 비교 연구, 조건 원문 확인 못 함) | — | [PMC7077050](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC7077050/) (자동 접근 차단, 검색 요약만) |
 | 관절 반력 방향 구속 | 정적 최적화에서 관절 반력이 관절와 안을 향하도록 제약 | 근육 압박 몫을 계획에서 숨겨 근육이 상완골두를 가운데 두게 함 | van der Helm 1994 Delft 어깨 모델 (기억) |
 | 앞 탈구 기전·재발 | 벌림 + 외회전에서 뒤로 꺾임, 첫 외상성 탈구의 대부분에 Bankart 병변, 젊을수록 재발 많음 | 지렛대(외회전 끝 인대 토크 ÷ 3 cm), 탈구 시 관절순 ×0.6 · 관절낭 ×0.5 | 교과서 수준 (원문 수치 확인 안 함) |
 
