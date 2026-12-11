@@ -316,7 +316,7 @@
 
 | 항목 | 문헌 값 | 모델 | 출처 |
 |---|---|---|---|
-| 어깨 회전 모멘트암 | 견갑하근 최대 24.4 mm (벌림), 광배근 ~9 · 대흉근 ~20 mm (평균) | 견갑하근 5–17, 광배근 −15 ~ +14 (부호 바뀜), 긴갈래 +14 ~ −15 mm | [Ackland & Pandy 2011](https://findanexpert.unimelb.edu.au/scholarlywork/331977-moment-arms-of-the-shoulder-muscles-during-axial-rotation) · [체계적 고찰 PMC6284439](https://pmc.ncbi.nlm.nih.gov/articles/PMC6284439) (검색 요약) |
+| 어깨 회전 모멘트암 | 견갑하근 최대 24.4 mm (벌림), 광배근 ~9 · 대흉근 ~20 mm (평균) | 견갑하근 5–17, 광배근 −15 ~ +14 (부호 바뀜), 긴갈래 +14 ~ −15 mm (→ 아래 '어깨 회전 근육 경로' 에서 광배근 +9 ~ +12) | [Ackland & Pandy 2011](https://findanexpert.unimelb.edu.au/scholarlywork/331977-moment-arms-of-the-shoulder-muscles-during-axial-rotation) · [체계적 고찰 PMC6284439](https://pmc.ncbi.nlm.nih.gov/articles/PMC6284439) (검색 요약) |
 | 다리 최대 산소 추출 | 대조 85 ± 3 % (Calbet 2006), 훈련자 90–95 % (Skattebo 2020 메타분석) | 0.88 | [검색 요약](https://accedacris.ulpgc.es/bitstream/10553/73077/1/Contribution_oxygen_extraction.pdf) |
 | 72 h 단식 | 인슐린 64.6 → 30.1 pmol/L, 혈당 5.58 → 4.14 mmol/L, 지방 분해 ~2 배 (Klein 1993, 청년 6명) | 인슐린 7.1 µU/mL(~49 pmol/L) · 혈당 4.68 — 조금 높음 | [PubMed 8238506](https://pubmed.ncbi.nlm.nih.gov/8238506/) |
 | 반응 지연 | 긴 잠복 반사 ~50–100 ms, 의도적 반응 ~150 ms | 0.15 s 동안 계획이 밀림을 모름 | 교과서 수준 |
@@ -335,6 +335,20 @@
 
 - 조정값: 정지 하중 여유의 결손 문턱 5 Nm, 정강이 탐색 −14 ~ +6° (4° 격자 + 2° 다듬기), 여유 동점(0.01) 이면 원래 자세에 가까운 쪽.
   자전거 역기구학 위치 가중 100 /m (1 mm ≡ 발목 선호 2 rad).
+
+## 어깨 회전 근육 경로 (12-11)
+
+| 항목 | 문헌 값 | 모델 | 출처 |
+|---|---|---|---|
+| 회전 모멘트암 (사체 8, 회전 범위 × 벌림·굴곡) | 견갑하근 아래 부분 내회전 최대 24.4 (벌림) · 27.0 mm (굴곡), 극하근 아래 부분 외회전 28.3 · 소원근 26.5 mm; **광배근·대흉근은 벌림·굴곡 내내 내회전근** (팔을 붙일 때 더 큼); 극상근은 벌림 중 외회전근 · 굴곡 중 내회전근 | 광배근 +9 ~ +12 · 대원근 +8 ~ +10 mm (90° 벌림 회전 −80 ~ +40°); 견갑하근 최대 17 mm; 극상근 벌림 중 −5 ~ −18 mm (외회전), 굴곡 중도 외회전 (안 맞음) | Ackland & Pandy 2011 *J Orthop Res* 29:658–667, [doi:10.1002/jor.21269](https://doi.org/10.1002/jor.21269) (초록) |
+| 회전 모멘트암 체계적 고찰 (중립, 팔 내림) | 대흉근 20.0 · 광배근 9.0 · 대원근 7.5 · 극상근 4.0 mm (크기), 극하근 24.5 ± 0.9, 견갑하근 20.6 ± 2.8 mm (외회전 쪽에서 최대) — 이 고찰의 표는 광배근·대원근 부호를 외회전으로 적어 크기만 씀 | 팔 내림 중립: 광배근 +9 ~ +10 · 대원근 +10 · 견갑하근 +14 · 극상근 −17 mm | Hik & Ackland 2019 *J Anat* 234:1–15, [PMC6284439](https://pmc.ncbi.nlm.nih.gov/articles/PMC6284439) (원문) |
+| 등척성 회전 근력 (남성 18–39세) | 견갑면 45° 벌림 · 30° 굴곡: 내회전 46.8 ± 16.5 · 외회전 33.6 ± 9.0 Nm (우세 쪽), 내:외 ~1.4 | 같은 자세 (면각 30°, 거상 45°): 내 48 · 외 35 Nm | Roy 2009 *Sports Med Arthrosc Rehabil Ther Technol* 1:4, [PMC2663552](https://pmc.ncbi.nlm.nih.gov/articles/PMC2663552) (원문) |
+| 90° 벌림 / 팔 옆 근력 비 (남성 200명, 손 동력계 N/kg) | 외회전 1.53 → 1.04 (×0.68), 내회전 1.76 → 1.43 (×0.81) | 90° 벌림 사람 추정 내 ~40 · 외 ~27–30 Nm vs 모델 37 · 38 Nm | Bradley & Pierpoint 2023 *IJSPT* 18:977–988, [doi:10.26603/001c.83938](https://doi.org/10.26603/001c.83938) (원문) |
+| 상완골두 반지름 | — (모델 메시 최소제곱 맞춤 24 mm; 앞쪽 끝 25 mm) | 견갑하근 감김 구 17 → 22 mm (작은결절 정지점 1 mm 안쪽) | 모델 위팔뼈 메시 |
+| MuJoCo 원통·구 감김 | 옆 site 가 있으면 끝점 → 옆 site → 끝점 꺾은선의 감김 방향으로 한쪽만 만듦, 직선이 형상에 안 닿으면 감지 않음 | 광배근 옆 site 를 정지점에서 80° (위팔뼈에 붙음) | [MuJoCo engine_util_misc.c `wrap_circle`](https://github.com/google-deepmind/mujoco/blob/main/src/engine/engine_util_misc.c) |
+
+- 확인 못 함: Kuechle 2000 *Clin Biomech* 15:322 (자세별 회전 모멘트암 수치), 90° 벌림 · 팔꿈치 90° 의 등척성 회전 토크 Nm (남성) — 그래서 위 비율로 추정.
+- 조정값: 광배근·대원근 옆 site 각도 80° (30–90° 시험), 원통 반지름 여유 1 mm, 견갑하근 구 여유 1 mm.
 
 ## 균형 반응 (12-11, `stepping.py`)
 - 외삽 무게중심 XCoM = x + v/ω₀, ω₀ = √(g/l); 정적 안정 조건 = XCoM 이 지지면 안, 걸음 위치 = XCoM 바깥 약간: Hof, Gazendam & Sinke 2005 J Biomech 38:1–8; Hof 2008 Hum Mov Sci 27:112–125 (기억 — 이번에 원문 재확인 안 함)

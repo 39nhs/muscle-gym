@@ -187,6 +187,204 @@ def fix_biceps_radius_wrap(spec):
             t.wrap_site(ins.name)
 
 
+def _rebuild_tendon(spec, name, rows, template=None):
+    """힘줄 경로를 rows [(type, target, sidesite)] 로 다시 만듦 (mjsWrap 는 대상 교체가 안 됨). 속성·이름은 그대로.
+    template 을 주면 그 힘줄의 속성으로 새 힘줄 name 을 더함 (원본은 그대로)."""
+    old = spec.tendon(template or name)
+    props = {k: getattr(old, k) for k in _TENDON_PROPS}
+    props = {k: (np.array(x) if not isinstance(x, (int, float, str)) and hasattr(x, "__len__") else x)
+             for k, x in props.items()}
+    if template is None:
+        spec.delete(old)
+    t = spec.add_tendon()
+    t.name = name
+    for k, x in props.items():
+        setattr(t, k, x)
+    for ty, tg, sd in rows:
+        if ty == mujoco.mjtWrap.mjWRAP_SITE:
+            t.wrap_site(tg)
+        else:
+            t.wrap_geom(tg, sd)
+    return t
+
+
+LATFIX = os.environ.get("MG_LATFIX", "shaft")
+LAT_SHAFT_MARGIN = float(os.environ.get("MG_LATMARGIN", "0.001"))   # m: 감김 원통 반지름 = 가장 가까운 정지점의 축 거리 − 이 값 (힘줄 두께)
+# 옆 site: 정지점에서 감김 방향으로 돈 각도. MuJoCo 는 옆 site 로 감는 방향을 고르는데 이 site 가 위팔뼈와 같이 돌아, 감김이 길어지는
+# 극단 외회전·머리 위에서 반대쪽으로 튐 → 60–90° 를 어깨 자세 8658 개에서 시험해 튀는 곳이 가장 적은 80° (60: 외회전 끝, 90: 감김이 풀리는 쪽)
+LAT_SIDE_DEG = float(os.environ.get("MG_LATSIDE", "80"))
+LAT_TMAJ = ("LAT1", "LAT2", "LAT3", "TMAJ")
+
+
+def fix_lat_tmaj_path(spec):
+    """광배근(1–3)·대원근: 위팔뼈 앞쪽(결절간 고랑 바닥·안쪽 입술)에 붙어 위팔뼈 몸통 안쪽을 감아 돌고 뒤로(어깨뼈 아래각·
+    등) 감. 원본은 이 감김을 위팔뼈에 박힌 뒤안쪽 경유점 P2 로 흉내 내 (P1–P2 사이 원통은 두 점이 같은 뼈라 효과 없음),
+    위팔을 안으로 돌리면 P2 가 축 둘레로 돌아 힘선이 축 반대편으로 넘어감 → 90° 벌림에서 내회전 +20° 부터 외회전근이 됨.
+    또 광배근 1–3 의 둘째 감김 형상은 상완골두 구(LAT_TMAJ2hh, 옆 site 이름에 남음) 대신 삼각근 원통(delt2hum)으로 잘못
+    걸려 있고 어느 쪽도 경로에 닿지 않음. → P2 와 그 앞 원통을 빼고, 위팔 회전축과 같은 축의 위팔뼈 몸통 원통을 감게 함:
+    정지점 → 몸통 원통(원래 P2 쪽으로 안쪽·뒤로 감김) → 어깨뼈 P3 → …. 반지름 = 정지점들의 축 거리 최솟값 − 힘줄 두께 (~10 mm).
+    원래 경로는 _ref 힘줄(힘 없음)로 남겨 lengthrange 맞춤에 씀."""
+    if LATFIX == "off":
+        return
+    for side in ("r", "l"):
+        sfx = "" if side == "r" else "_l"
+        hum = spec.body(f"humerus_{side}")
+        j = spec.joint(f"shoulder_rot_{side}")
+        ax = np.array(j.axis, float); ax /= np.linalg.norm(ax); c0 = np.array(j.pos, float)
+        perp = lambda p: (p - c0) - ((p - c0) @ ax) * ax
+        rows = {mn: [(w.type, w.target.name, w.sidesite.name if w.sidesite else "") for w in spec.tendon(f"{mn}_tendon{sfx}").path]
+                for mn in LAT_TMAJ}
+        p1 = {mn: np.array(spec.site(r[0][1]).pos, float) for mn, r in rows.items()}
+        p2 = {mn: np.array(spec.site(r[2][1]).pos, float) for mn, r in rows.items()}
+        rad = min(np.linalg.norm(perp(p)) for p in p1.values()) - LAT_SHAFT_MARGIN
+        hs = [(p - c0) @ ax for p in list(p1.values()) + list(p2.values())]
+        cyl = hum.add_geom()
+        cyl.name = f"LAT_TMAJ_shaft_{side}"
+        cyl.type = mujoco.mjtGeom.mjGEOM_CYLINDER
+        cyl.pos = c0 + 0.5 * (min(hs) + max(hs)) * ax
+        q = np.zeros(4); mujoco.mju_quatZ2Vec(q, ax); cyl.quat = q
+        cyl.size = [rad, 0.5 * (max(hs) - min(hs)) + 0.02, 0]
+        cyl.contype = cyl.conaffinity = 0
+        cyl.group = 3
+        cyl.density = 0
+        cyl.rgba = [0.9, 0.5, 0.5, 0.3]
+        for mn, r in rows.items():
+            u1 = perp(p1[mn]); u1 /= np.linalg.norm(u1)
+            u2 = perp(p2[mn]); u2 /= np.linalg.norm(u2)
+            v = np.cross(ax, u1); v *= np.sign(v @ u2)                 # 감김 방향 (정지점 → 원래 P2 쪽)
+            psi = np.radians(LAT_SIDE_DEG)
+            u = np.cos(psi) * u1 + np.sin(psi) * v
+            ss = hum.add_site()
+            ss.name = f"{mn}_shaft_side_{side}"
+            ss.pos = c0 + ((p2[mn] - c0) @ ax) * ax + 3 * rad * u
+            ss.group = 5
+            assert r[0][0] == mujoco.mjtWrap.mjWRAP_SITE and r[2][0] == mujoco.mjtWrap.mjWRAP_SITE and r[4][0] == mujoco.mjtWrap.mjWRAP_SITE
+            _rebuild_tendon(spec, f"{mn}_tendon{sfx}", [r[0], (mujoco.mjtWrap.mjWRAP_CYLINDER, cyl.name, ss.name)] + r[4:])
+            ref = _rebuild_tendon(spec, f"{mn}_tendon{sfx}_ref", r, template=f"{mn}_tendon{sfx}")
+            ref.group = 5
+            ref.rgba = [0, 0, 0, 0]
+
+
+SUPFIX = os.environ.get("MG_SUPFIX", "1")
+
+
+def fix_supsp_path(spec):
+    """극상근: 정지점(큰결절 위) → 상완골두 구 감김 → 어깨뼈 P2(견봉 밑) → 가시위오목 P3. 팔을 벌리면 큰결절이 견봉 밑으로
+    들어가 P2 가 정지점 바로 옆(위팔 축 방향으로 ~2 mm)에 놓여, P1–P2 토막이 위팔 축과 수직이 됨 → 위팔을 돌리면 힘선이
+    축 둘레로 휩쓸려 90° 벌림 회전 모멘트암 +26(외회전 −80°) → −24 mm(중립). 실제 힘줄은 견봉 밑에서 상완골두 위를 미끄러져
+    지나감 (견봉 밑은 막는 면이지 붙잡는 점이 아님). → P2 를 빼고 정지점 → 상완골두 구 → 가시위오목.
+    대가: 팔을 내린 자세의 회전 모멘트암이 커짐 (원래 P2 가 머리 꼭대기를 축 위에 붙잡아 ~+1 mm 였음 → −25 ~ +16 mm).
+    P2 를 가시위오목 쪽으로 25 · 50 % 만 옮긴 안은 내린 자세·벌림 둘 다 부호가 뒤집혀 버림."""
+    if SUPFIX != "1":
+        return
+    for side in ("r", "l"):
+        sfx = "" if side == "r" else "_l"
+        tn = f"SUPSP_tendon{sfx}"
+        rows = [(w.type, w.target.name, w.sidesite.name if w.sidesite else "") for w in spec.tendon(tn).path]
+        assert rows[2][1] == f"SUPSP_SUPSP-P2_{side}", rows
+        _rebuild_tendon(spec, tn, rows[:2] + rows[3:])
+        ref = _rebuild_tendon(spec, tn + "_ref", rows, template=tn)
+        ref.group = 5
+        ref.rgba = [0, 0, 0, 0]
+
+
+def _shoulder_sweep(m, side, tendons):
+    """어깨 자세 격자(거상 0–180° × 면각 −30–130° × 회전 −90–90°, 결합 관절은 다항식)에서 힘줄 길이 (자세 수 × 힘줄 수)."""
+    d = mujoco.MjData(m)
+    eqs = [(m.jnt_qposadr[m.eq_obj1id[e]], m.jnt_qposadr[m.eq_obj2id[e]], m.eq_data[e, :5].copy())
+           for e in range(m.neq) if m.eq_type[e] == mujoco.mjtEq.mjEQ_JOINT and m.eq_obj2id[e] >= 0]
+    qa = {k: m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"{k}_{side}")]
+          for k in ("shoulder_elv", "elv_angle", "shoulder_rot")}
+    out = []
+    for el in np.radians(np.arange(0, 181, 15)):
+        for an in np.radians((-30, 10, 50, 90, 130)):
+            for ro in np.radians(np.arange(-90, 91, 30)):
+                q = m.qpos0.copy(); q[qa["shoulder_elv"]] = el; q[qa["elv_angle"]] = an; q[qa["shoulder_rot"]] = ro
+                for q1, q2, c in eqs:
+                    x = q[q2]; q[q1] = c[0] + c[1] * x + c[2] * x ** 2 + c[3] * x ** 3 + c[4] * x ** 4
+                d.qpos[:] = q
+                mujoco.mj_fwdPosition(m, d)
+                out.append(d.ten_length[tendons].copy())
+    return np.array(out)
+
+
+def _qpos0_lengths(m, tendons):
+    d = mujoco.MjData(m)
+    d.qpos[:] = m.qpos0
+    mujoco.mj_fwdPosition(m, d)
+    return d.ten_length[tendons].copy()
+
+
+REROUTED = ("LAT1", "LAT2", "LAT3", "TMAJ", "SUPSP")
+
+
+def rerouted_lengthrange(m):
+    """경로를 바꾼 근육(광배근·대원근·극상근)의 lengthrange: 선 자세(qpos0, 팔을 내림)에서 원래 경로(_ref, 힘 없음)와 길이가
+    같아지도록 옮김 (L0 = 범위 폭은 그대로; 이두 원위 경로 보정 align_biceps_length 와 같은 방식. 자세 격자 평균으로 맞추면 극상근이
+    선 자세 1.49 L0 로 늘어나 수동 185 N → 선 자세 대사 42 W). 광배근 1(LAT1)은 예외: 원래 lengthrange(0.377–0.454 m)가 MuJoCo
+    경로(0.25–0.37 m)보다 12 cm 길어 정규화 근섬유 길이가 거의 모든 자세에서 0 아래 → 힘이 전혀 안 남 (다른 어깨 근육은 lengthrange ≈ 경로 범위, 어긋남 ≤ 3 cm).
+    → LAT1 은 다른 근육처럼 lengthrange = 새 경로가 어깨 자세 격자에서 갖는 범위."""
+    for side, sfx in (("r", ""), ("l", "_l")):
+        rows = []
+        for mn in REROUTED:
+            a = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, mn + sfx)
+            t = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_TENDON, f"{mn}_tendon{sfx}")
+            r = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_TENDON, f"{mn}_tendon{sfx}_ref")
+            if min(a, t, r) >= 0:
+                rows.append((mn, a, t, r))
+        if not rows:
+            continue
+        L0 = _qpos0_lengths(m, [t for _, _, t, _ in rows] + [r for _, _, _, r in rows])
+        n = len(rows)
+        for k, (mn, a, t, r) in enumerate(rows):
+            if mn == "LAT1":
+                L = _shoulder_sweep(m, side, [t])[:, 0]
+                m.actuator_lengthrange[a] = [L.min(), L.max()]
+            else:
+                m.actuator_lengthrange[a] += L0[k] - L0[n + k]
+
+
+# 견갑하근 감김 구: MyoSuite 값은 반지름 17.2 mm 로, 위팔뼈 메시에서 맞춘 상완골두(반지름 ~24 mm)보다 7 mm 작음 → 힘줄이
+# 상완골두 앞쪽을 뼈 속으로 지나가 내회전 모멘트암이 최대 18 mm (문헌 최대 24.4 mm, Ackland & Pandy 2011; 중립 평균 20.6,
+# Hik & Ackland 2019). 뒤쪽 극하근 원통(23.5 mm)·소원근 구(25 mm)는 머리 표면에 있어 앞뒤가 비대칭이었음.
+# → 중심을 맞춘 상완골두 중심으로, 반지름을 머리 반지름까지 키우되 정지점(작은결절)보다 SUBSC_MARGIN 안쪽에 둠.
+SUBSC_HEAD = os.environ.get("MG_SUBSCHEAD", "1") == "1"
+SUBSC_MARGIN = 0.001
+
+
+def _humeral_head_sphere(m, side):
+    """위팔뼈 메시에서 관절 중심 4 cm 안 꼭짓점에 구를 최소제곱으로 맞춤 (몸 좌표). (중심, 반지름)."""
+    b = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"humerus_{side}")
+    for g in range(m.ngeom):
+        if m.geom_bodyid[g] == b and m.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH:
+            mid = m.geom_dataid[g]
+            v = m.mesh_vert[m.mesh_vertadr[mid]:m.mesh_vertadr[mid] + m.mesh_vertnum[mid]].astype(float)
+            R = np.zeros(9); mujoco.mju_quat2Mat(R, m.geom_quat[g])
+            v = v @ R.reshape(3, 3).T + m.geom_pos[g]
+            h = v[np.linalg.norm(v, axis=1) < 0.04]
+            A = np.c_[2 * h, np.ones(len(h))]
+            c, *_ = np.linalg.lstsq(A, (h ** 2).sum(1), rcond=None)
+            return c[:3], float(np.sqrt(c[3] + c[:3] @ c[:3]))
+    return None, None
+
+
+def fix_subsc_head(m):
+    if not SUBSC_HEAD:
+        return
+    for side, sfx in (("r", ""), ("l", "_l")):
+        g = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "SUBSCAP_ellipsoid_SUBSC" + sfx)
+        a = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, "SUBSC" + sfx)
+        t = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_TENDON, "SUBSC_tendon" + sfx)
+        p1 = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, f"SUBSC_SUBSC-P1_{side}")
+        c, r = _humeral_head_sphere(m, side)
+        if min(g, a, t, p1) < 0 or c is None:
+            continue
+        old = _qpos0_lengths(m, [t])[0]
+        m.geom_pos[g] = c
+        m.geom_size[g, 0] = min(r, np.linalg.norm(m.site_pos[p1] - c) - SUBSC_MARGIN)
+        m.actuator_lengthrange[a] += _qpos0_lengths(m, [t])[0] - old
+
+
 def align_biceps_length(m):
     """새 경로는 원래와 길이가 몇 mm 달라 같은 자세에서 정규화 근섬유 길이·수동 장력이 달라짐.
     선 자세 기준(qpos0: 팔꿈치 0°, 전완 중립)에서 원래 경로와 같은 길이가 되도록 lengthrange 를 옮김."""
@@ -387,6 +585,8 @@ def build() -> GameModel:
         warnings.simplefilter("ignore")
         spec = myo_sim.load_spec("myofullbody")
     fix_biceps_radius_wrap(spec)
+    fix_lat_tmaj_path(spec)
+    fix_supsp_path(spec)
     add_scapular_muscles(spec)
     if os.environ.get("MG_GHJ", "1") == "1":
         add_gh_translation(spec)
@@ -506,6 +706,8 @@ def build() -> GameModel:
     fix_coupled_dofs(m)
     align_biceps_length(m)
     scapular_lengthrange(m)
+    rerouted_lengthrange(m)
+    fix_subsc_head(m)
     fix_rotator_cuff_f0(m)
     fix_trilong_via(m)
     soft_tissue_contacts(m)
