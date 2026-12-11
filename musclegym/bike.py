@@ -32,6 +32,7 @@ class Bike:
         self.ankle_kp = 150.0
         self.knee_min, self.knee_max = 22.0, 116.0   # 역기구학 무릎 부드러운 한계 (사이클 무릎 ~25–115°, 관절 한계 0–120°)
         self.leg_w = 0.1
+        self.ik_pos_w = 100.0              # 역기구학 위치 가중 (1/m): 위치는 사실상 등식, 자세 선호는 남는 자유도에서만 (_ik)
         self.lam_a = 1e-3
         self.met_w = 3e-4                  # 대사 비용 최소화 (길항근끼리 일을 주고받는 것 억제) — 무부하 1210 → 626 W (1e-4), 페달 버그 수정 뒤 3e-4 로 610 → 400 W
         # 제어기의 음의 일 비용 (기본 0.3 = 신장열만). 반복 운동에서는 흡수한 일을 다음 주기에 양의 일(×2.5)로 다시 메워야 하므로
@@ -78,6 +79,42 @@ class Bike:
         s = 1.0 if side == "r" else -1.0
         return np.array([px, c[1] + s * self.r * np.sin(th), c[2] - s * self.r * np.cos(th)])
 
+    def _ik(self, w, q, s, tgt, a_pref, x):
+        """한 다리 역기구학: 발볼(발가락 몸 원점)을 tgt 에. 변수 = (고관절 굴곡, 무릎, 발목, 고관절 내전).
+        위치는 사실상 등식(가중 ik_pos_w — 1 mm 가 발목 선호 2 rad 와 같음), 선호(발목 a_pref·내전 0·무릎 범위)는 남는 자유도에서만.
+        예전엔 위치 오차(m)와 선호(rad)를 같은 무게로 섞어 목표 발이 페달에서 옆으로 최대 18 mm 떨어져 있었음 (내전 0° 선호가 끌어당김)
+        → 다리 추종이 페달 구속과 계속 싸움."""
+        m = w.m
+        sd = w.scratch
+        adr, rng = self.adr[s], self.rng[s]
+        toes = w.gm.body("toes_" + s)
+
+        def res(xx):
+            qq = q.copy()
+            for a, v in zip(adr, xx):
+                qq[a] = v
+            qq = w.ctrl.consistent(qq)
+            sd.qpos[:] = qq
+            mujoco.mj_kinematics(m, sd)
+            e = sd.xpos[toes] - tgt                         # 좌우까지 3차원으로 맞춤
+            # 발목은 중립(약간 발끝 내림) 선호, 무릎은 knee_max 넘지 않게·knee_min 아래로 펴지 않게
+            # → 무릎이 막히면 발목을 써서(앵클링) 페달을 따라감
+            return np.concatenate([self.ik_pos_w * e, [0.05 * (xx[2] - a_pref), 0.2 * xx[3],
+                                   0.5 * max(0.0, xx[1] - np.radians(self.knee_max)), 0.5 * max(0.0, np.radians(self.knee_min) - xx[1])]])
+        for _ in range(30):
+            e = res(x)
+            if np.abs(e[:3]).max() < 1e-4 * self.ik_pos_w and _ > 2:
+                break
+            J = np.zeros((7, 4))
+            for j in range(4):
+                xp = x.copy(); xp[j] += 1e-4
+                J[:, j] = (res(xp) - e) / 1e-4
+            dx = -np.linalg.solve(J.T @ J + 1e-6 * np.eye(4), J.T @ e)
+            x = x + np.clip(dx, -0.2, 0.2)
+            for j in range(4):
+                x[j] = np.clip(x[j], rng[j][0] + 0.02, rng[j][1] - 0.02)
+        return x
+
     def setup_pre(self, w, q0):
         """배치 전: 시작 자세의 루트 기준으로 크랭크 위치와 각도별 다리 역기구학 표를 만듦. 다리 관절을 넣은 q 반환."""
         m = w.m
@@ -85,50 +122,30 @@ class Bike:
         sd.qpos[:] = q0
         mujoco.mj_kinematics(m, sd)
         hip = self._hip_center(w, sd)
-        c = hip + self.offset
-        self.c_rel = c - sd.xpos[w.gm.root_body]
-        self.c0x = float(c[0])            # 이 순간의 크랭크 x — 페달 위치는 크랭크 기준으로 저장해야 배치(루트를 x=0 으로 옮김) 뒤에도 맞음
+        root0 = sd.xpos[w.gm.root_body].copy()
         # 페달 좌우 간격: 발 사이 ~24 cm (Q-factor 포함). 서 있을 때 발 간격 그대로면 올라오는 허벅지끼리 부딪힘
-        mid_x = float(sd.xpos[w.gm.root_body][0])
+        mid_x = float(root0[0])
         self.px = {s: mid_x + (-1 if s == "r" else 1) * max(0.12, abs(float(sd.xpos[w.gm.body("toes_" + s)][0]) - mid_x)) for s in ("r", "l")}
         adr = {s: [m.jnt_qposadr[w.jid[n + "_" + s]] for n in LEG] for s in ("r", "l")}
         rng = {s: [w.body.anat_range[w.jid[n + "_" + s]] for n in LEG] for s in ("r", "l")}
-        self.adr = adr
+        self.adr, self.rng = adr, rng
+        q = q0.copy()
+        x0 = {s: np.array([q[a] for a in adr[s]]) for s in ("r", "l")}
+        for s in ("r", "l"):
+            if np.allclose(x0[s][:3], 0):
+                x0[s] = np.array([0.6, 0.9, 0.0, 0.0])
+        c = hip + self.offset
+        self.c_rel = c - root0
+        self.c0x = float(c[0])            # 이 순간의 크랭크 x — 페달 위치는 크랭크 기준으로 저장해야 배치(루트를 x=0 으로 옮김) 뒤에도 맞음
         ths = np.radians(np.arange(0, 360, 5))
         table = {s: np.zeros((len(ths), 4)) for s in ("r", "l")}
-        q = q0.copy()
         for s in ("r", "l"):
-            x = np.array([q[a] for a in adr[s]])
-            x = np.array([0.6, 0.9, 0.0, 0.0]) if np.allclose(x[:3], 0) else x
-            toes = w.gm.body("toes_" + s)
+            x = x0[s].copy()
             for k, th in enumerate(list(ths) + list(ths)):       # 두 바퀴: 첫 바퀴는 수렴용 웜업
                 tgt = self._pedal_pos(c, s, th, self.px[s])
                 phi = th + (0.0 if s == "r" else np.pi)
                 a_pref = np.radians(self.ankle_mean + self.ankle_amp * np.cos(phi - np.radians(self.ankle_phase)))
-                for _ in range(30):
-                    def res(xx):
-                        qq = q.copy()
-                        for a, v in zip(adr[s], xx):
-                            qq[a] = v
-                        qq = w.ctrl.consistent(qq)
-                        sd.qpos[:] = qq
-                        mujoco.mj_kinematics(m, sd)
-                        e = sd.xpos[toes] - tgt                         # 좌우까지 3차원으로 맞춤
-                        # 발목은 중립(약간 발끝 내림) 선호, 무릎은 110° 넘지 않게·26° 아래로 펴지 않게 (실제 사이클 무릎 범위 ~30–110°)
-                        # → 무릎이 막히면 발목을 써서(앵클링: 위에서 발끝 올림, 아래에서 내림) 페달을 따라감
-                        return np.concatenate([e, [0.05 * (xx[2] - a_pref), 0.2 * xx[3],
-                                                   0.5 * max(0.0, xx[1] - np.radians(self.knee_max)), 0.5 * max(0.0, np.radians(self.knee_min) - xx[1])]])
-                    e = res(x)
-                    if np.abs(e[:3]).max() < 1e-4:
-                        break
-                    J = np.zeros((7, 4))
-                    for j in range(4):
-                        xp = x.copy(); xp[j] += 1e-4
-                        J[:, j] = (res(xp) - e) / 1e-4
-                    dx = -np.linalg.solve(J.T @ J + 1e-6 * np.eye(4), J.T @ e)
-                    x = x + np.clip(dx, -0.2, 0.2)
-                    for j in range(4):
-                        x[j] = np.clip(x[j], rng[s][j][0] + 0.02, rng[s][j][1] - 0.02)
+                x = self._ik(w, q, s, tgt, a_pref, x)
                 if k >= len(ths):
                     table[s][k - len(ths)] = x
         self.ths = ths

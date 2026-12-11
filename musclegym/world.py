@@ -146,6 +146,8 @@ class World:
         self.bike_dev = Bike()         # 자전거 에르고미터 설정 (케이던스·파워)
         self.bike = None               # 지금 자전거 동작 중이면 bike_dev
         self.stand_solve = True        # 두 발 동작 키프레임 보정 (발바닥 평평 + 무게중심 발 중앙)
+        self.reserve_bottom = True        # 무게를 든 스쿼트의 바닥 자세 = 정지해 버틸 하중 여유가 가장 큰 정강이 기울기 (technique.reserve_bottom)
+        self.bottom_info = {}
         self.unphys_pull = 0.0         # 용접 지지가 바닥을 '당긴' 시간 (실제로는 불가능 — 제어기 반칙 지표)
         self.gave_up = False           # 자세가 무너져 포기함 (힘을 빼고 버둥거리지 않음)
         self._collapse_t = 0.0
@@ -316,6 +318,12 @@ class World:
         kinds = {s[:4] for s in act.supports}
         if self.stand_solve and set(act.supports) == {"foot_r", "foot_l"} and len(act.frames) >= 2:
             self._stand_solve(act)                         # 두 발 동작: 발바닥 평행 + 무게중심 발 중앙 (실험적, 기본 끔)
+            if self.reserve_bottom and act.key in _technique.SQUATS and sum(self.body.equip.values()) > 0:
+                # 무게를 든 스쿼트: 바닥 자세 정강이 기울기 = 정지해 버틸 수 있는 하중 여유가 가장 큰 값 (깊이·균형 유지, 무게·근력·피로에 따라).
+                # 맨몸(여유 ×2.2 이상)은 근력이 자세를 정하지 않음 — 이 기준을 쓰면 정강이를 4.5° 더 숙여 무릎 접촉력만 3.7 → 4.1 BW
+                dsh, info = _technique.reserve_bottom(self, act)
+                self.bottom_info = info
+                self.log(f"바닥 자세 (최대 여유): 정강이 {dsh:+.1f}°, 정지해 버틸 수 있는 하중 ×{info.get('reserve', 0):.2f}")
         elif self.prebalance and act.prebalance and len(kinds) == 1 and act.prop not in ("rings",):
             self._prebalance(act)
         if tech:

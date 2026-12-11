@@ -315,6 +315,124 @@ def _frame_res(w, act, q, depth0, arms):
     return float(np.abs(r).max())
 
 
+EFFORT_GROUPS = ("glutes", "hams", "quads", "calves", "shin", "adductor", "hipflex", "erector", "ql", "oblique", "abs")
+_CTRL_STATE = ("a", "lam_prev", "_cold", "q_target", "qvel_ref", "qacc_ref", "task", "task_h", "amax", "supports", "unilateral",
+               "foot_corners", "support_tan", "support_wrench", "deficit", "met_w", "two_stage", "added_mass", "hidden_applied", "manual",
+               "enabled", "h", "tau_mus", "qacc_des", "root_residual", "fit_rel", "solve_ms", "stage2_ms", "gain", "FL", "FV", "passive",
+               "lin_cost", "task_err", "task_h_err", "as_iters_used", "delta", "lam_da")
+
+
+def static_effort(w, act, q, gscale=1.0):
+    """정지 자세 q 를 두 발로 버틸 때 제어기 QP 의 해 (속도 0, 목표 = q, 과제 공간 끔, 중력 × gscale).
+    반환: {근육군: 질량 가중 활성 ÷ 활성 상한, "_deficit_Nm": 다리·허리 최대 토크 결손}. 제어기 상태는 원래대로 돌려놓음."""
+    import copy
+    import mujoco
+    m, c, g = w.m, w.ctrl, w.gm
+    keep = {k: copy.copy(getattr(c, k)) for k in _CTRL_STATE}
+    sd = w.scratch
+    try:
+        feet = [s for s in act.supports if s.startswith("foot")]
+        c.supports = [(g.support_body[s], "weld") for s in feet]
+        c.unilateral = {g.support_body[s] for s in feet}
+        c.foot_corners = {}
+        for s in feet:
+            b = g.support_body[s]
+            toe = m.body_pos[g.body("toes" + s[-2:])]
+            lat = np.array([0.0, 0.0, 0.04]); heel = np.array([-0.02, -0.03, 0.0])
+            c.foot_corners[b] = [heel + lat, heel - lat, toe + lat * 1.2, toe - lat * 1.2]      # World._sync_supports 와 같음
+        c.support_tan = [getattr(w, "foot_tan_reg", 100.0)] * len(feet)
+        c.added_mass, c.hidden_applied, c.manual, c.enabled = [], None, None, True
+        c.amax = w.phys.amax() * getattr(w, "effort", 1.0)
+        c.met_w = 0.0
+        c.lam_da = 0.0                              # 정지 자세 한 번 풀이: 이전 활성 매끄러움 항 없이
+        c.set_target(q)
+        c.qvel_ref[:] = 0.0
+        c.qacc_ref[:] = 0.0
+        c.task = None
+        c.task_h = None
+        c.a = np.zeros(c.nmus)
+        c.lam_prev = np.zeros(0)
+        sd.qpos[:] = c.q_target
+        sd.qvel[:] = 0.0
+        sd.act[:] = 0.0
+        sd.qfrc_applied[:] = 0.0
+        sd.xfrc_applied[:] = 0.0
+        g0 = m.opt.gravity.copy()
+        m.opt.gravity[:] = g0 * gscale              # 하중 배율 (몸 + 기구 무게를 함께 키움)
+        try:
+            mujoco.mj_forward(m, sd)
+        finally:
+            m.opt.gravity[:] = g0
+        for _ in range(2):
+            c._cold = True
+            c.compute(sd)
+        a = c.a.copy()
+        amax = c.amax.copy()
+        mm = w.body.muscle_mass0 * w.phys.growth
+        an = w.anat
+        out = {}
+        for gk in EFFORT_GROUPS:
+            mem = an.members[an.group_index(gk)]
+            if len(mem):
+                out[gk] = float((mm[mem] * a[mem]).sum() / max(float((mm[mem] * amax[mem]).sum()), 1e-9))
+        ds = [int(m.jnt_dofadr[w.jid[n]]) for jn in ("ankle_angle", "knee_angle", "hip_flexion", "hip_adduction", "flex_extension", "lat_bending")
+              for n in ([jn] if jn in w.jid else [jn + s_ for s_ in SIDES])]
+        d_max = float(np.abs(c.deficit[ds]).max())        # 다리·허리 (어깨 미끄럼 자유도는 세계가 따로 붙잡는 힘이 있어 제외)
+        out["_deficit_Nm"] = d_max
+        return out
+    finally:
+        for k, v in keep.items():
+            setattr(c, k, v)
+
+
+def static_reserve(w, act, q, hi=3.0, iters=8, tol_Nm=5.0):
+    """자세 q 를 정지해 버틸 수 있는 최대 하중 배율 (몸 + 기구 무게에 곱함; 1 미만이면 지금 무게도 못 버팀).
+    제어기 QP 로 다리·허리 토크 결손이 tol_Nm 을 넘는 배율을 이분법으로 찾음 — 여러 관절·자유도에 걸친 근육의 결합,
+    개별 근육 포화까지 반영한 '이 자세의 1RM 여유'. 근육군 평균(질량 가중)이나 관절별 '그 방향 근육 최대 토크 합'은
+    효율 좋은 근육(장늑근 L1·L2, 외측광근, 대둔근)이 먼저 상한에 붙는 것과 허리 근육의 옆굽힘·회전 결합을 가려 버림
+    (백스쿼트 45 kg 정강이 −9°: 관절별 기준 허리 65 %, 기립근 평균 54 % 인데 핵심 근육은 상한 → 실제로 바닥에서 무너짐)."""
+    ok = lambda s_: static_effort(w, act, q, s_)["_deficit_Nm"] <= tol_Nm
+    lo, hi_ = (1.0, hi) if ok(1.0) else (0.4, 1.0)
+    if lo > 0.9 and ok(hi):
+        return hi
+    for _ in range(iters):
+        mid = 0.5 * (lo + hi_)
+        if ok(mid):
+            lo = mid
+        else:
+            hi_ = mid
+    return 0.5 * (lo + hi_)
+
+
+def reserve_bottom(w, act, lo=-14.0, hi=6.0, step=4.0):
+    """스쿼트 바닥 자세의 정강이 기울기를 '정지해 버틸 수 있는 하중 여유(static_reserve)가 가장 큰' 값으로 고름
+    (깊이·무게중심-발 중앙은 유지). 사람도 같은 깊이를 가장 덜 힘든(여유가 큰) 자세로 앉음 — 오버헤드 프레스 경로(poses.OHP_MID)를
+    고른 것과 같은 원리. 예전(최소 노름 보정: 발목·고관절을 야코비안 크기대로 섞음)은 바벨을 지면 정강이가 38–40° 까지 숙어
+    무릎 위주였음 (45 kg 바닥 고관절 86 · 무릎 127 Nm). 반환: (고른 정강이 변화 °, {"reserve": 하중 배율, "cands": [(°, 배율)]})."""
+    b = _bottom_index(w)
+    ref = _Ref(w)
+    q0 = w.frames_q[b].copy()
+    depth0 = _depth(w, act, _kin(w, q0))
+
+    def ev(dsh):
+        q = _shin_solve(w, act, ref, q0, np.radians(dsh), depth0, False)
+        if _frame_res(w, act, q, depth0, False) > 0.01:
+            return None
+        return (static_reserve(w, act, q), float(dsh), q)
+    cands = [x for x in (ev(v) for v in np.arange(lo, hi + 1e-9, step)) if x is not None]
+    if not cands:
+        return 0.0, {}
+    key_ = lambda x: (round(x[0], 2), -abs(x[1]))      # 여유가 같으면(0.01 안) 원래 자세에 가까운 쪽
+    best = max(cands, key=key_)
+    for dsh in (best[1] - step / 2, best[1] + step / 2):      # 격자 사이 다듬기
+        x = ev(dsh)
+        if x is not None and key_(x) > key_(best):
+            best = x
+    w.frames_q[b] = best[2]
+    info = {"reserve": best[0], "cands": [(c_[1], round(c_[0], 3)) for c_ in sorted(cands, key=lambda x: x[1])]}
+    return best[1], info
+
+
 # ------------------------------------------------------------------ World 연결
 FOOT_LEN = 0.179          # 뒤꿈치(종골 원점) → 발볼 m
 GIRDLE_CM_PER_RAD = 13.75  # 흉쇄관절 오프셋 1 rad 당 어깨 관절 이동 cm (10° → 2.4 cm, 위팔 방향은 그대로)

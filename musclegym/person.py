@@ -94,7 +94,14 @@ def static_torques(w, lift: str, kg: float) -> dict:
     m, d, c = w.m, w.d, w.ctrl
     w.equipment.load_kg = max(kg, 20.0)
     w.equipment.db_kg = kg
-    w.start(lift)
+    # 스쿼트 바닥 자세를 지금 근력에 맞춰 고르지 않음 (World.reserve_bottom): 보정은 '근력과 무관한 자세의 토크 비율'로 근력을 구하는데,
+    # 근력에 맞춘 자세를 쓰면 순환 — 약한 근육군을 덜 쓰는 자세를 골라 더 센 근력이 필요하다는 걸 못 봄 (대퇴 +10 % 몸·같은 1RM: 둔근 ×1.21 → ×1.01)
+    rb = getattr(w, "reserve_bottom", False)
+    w.reserve_bottom = False
+    try:
+        w.start(lift)
+    finally:
+        w.reserve_bottom = rb
     adr = lambda n: m.jnt_qposadr[w.jid[n]]
     fq = w.frames_q
     if lift == "db_curl":                                   # 팔꿈치 90° (모멘트암 최대 = 막히는 곳)
