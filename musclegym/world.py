@@ -450,6 +450,8 @@ class World:
         self.ctrl.ff_dof = None
         self.ctrl.met_w = self.met_w_by_act.get(act.key, self.met_w_default)
         self.ctrl.two_stage = True
+        self.ctrl.free_dir = None
+        self.ctrl.free_dir_price = 0.0
         self.ctrl.ecc_cost = 0.3
         self.ctrl.mus_mass = self.body.muscle_mass0 * self.phys.growth
         from .physiology import heat_rate
@@ -458,7 +460,7 @@ class World:
             self.ctrl.kp[self.gm.bike_dof] = self.bike.kp     # 크랭크 각도 추종은 부드럽게 (근육이 아니라 발로 밀어야 함)
             for s in ("r", "l"):
                 # 발목은 세게 둠: 페달 위 다리의 남는 자유도가 발목이라, 발목까지 약하면 발목이 한계로 꺾이고 무릎이 펴진 채 잠겨 사점에서 멈춤
-                for n in ("hip_flexion", "knee_angle", "hip_adduction", "hip_rotation"):
+                for n in ("hip_flexion", "knee_angle", "hip_adduction", "hip_rotation", "subtalar_angle"):
                     dof = m.jnt_dofadr[self.jid[n + "_" + s]]
                     self.ctrl.kp[dof] = self.bike.leg_kp
                     self.ctrl.track_w[dof] = self.bike.leg_w
@@ -472,10 +474,16 @@ class World:
             ff = np.full(m.nv, self.ctrl.ff_gain)
             ff[self.gm.bike_dof] = 1.0
             for s in ("r", "l"):
-                for n in ("hip_flexion", "knee_angle", "ankle_angle", "hip_adduction"):
+                for n in ("hip_flexion", "knee_angle", "ankle_angle", "hip_adduction", "hip_rotation", "subtalar_angle"):
                     ff[m.jnt_dofadr[self.jid[n + "_" + s]]] = 1.0
             self.ctrl.ff_dof = ff
-            self.ctrl.two_stage = False      # 자전거: 다리 추종은 중요하지 않음 → 1단계에 대사 비용을 섞어 '덜 추종하고 덜 힘쓰는' 해 허용
+            self.ctrl.two_stage = False      # 자전거 (예전 방식): 다리 추종은 중요하지 않음 → 1단계에 대사 비용을 섞어 '덜 추종하고 덜 힘쓰는' 해 허용
+            if self.bike.cycle_ctrl:
+                # 한 바퀴 단위 제어: 1단계 = 결손 없는 정직한 계획 (+ 크랭크 미는 값), 2단계 = 같은 힘을 대사 최소로.
+                # 크랭크 각도·속도 추종 없음 (고리 방향 가속은 자유 변수)
+                self.ctrl.two_stage = True
+                self.ctrl.kp[self.gm.bike_dof] = 0.0
+                ff[self.gm.bike_dof] = 0.0
         # 두 손이 같은 봉·손잡이를 쥐면 전완 회전은 봉이 붙잡음 (봉을 휘거나 손에서 미끄러져야 돎) → 회전 반력 (외력 항, 계획도 앎).
         # 기구는 손에 붙은 점 질량이라 이게 없으면 손목 굽힘근·이두의 회전 모멘트(1–5 Nm)에 전완이 수십 도 돌아감
         # (오버핸드 벤치 −64..59°, 오버헤드 프레스 −94..77°). 봉의 회전 관성(armature)만 더하는 방식은 버티지 못하고 계속 흘러갔고,
@@ -778,6 +786,9 @@ class World:
             c.qacc_ref[:] = 0.0
             c.qvel_ref[c.hs_v] = vq[c.hs_q]
             c.qacc_ref[c.hs_v] = aq[c.hs_q]
+            if self.bike.cycle_ctrl:
+                c.free_dir, c.free_dir_adj = self.bike.free_dir(self)
+                c.free_dir_price = self.bike.price * self.bike.pedal_reg      # 값 단위 = 페달 반력 정규화 기준 (민감도가 pedal_reg 와 무관)
             return
         h = 0.02
         t0 = self.t_plan
@@ -1009,14 +1020,21 @@ class World:
                 b = self.gm.support_body["seat"]
                 self.ctrl.unilateral.add(b)
                 self.ctrl.foot_corners[b] = [np.array([x_, -0.15, z_]) for x_ in (-0.12, -0.02) for z_ in (-0.07, 0.07)]
+        self.ctrl.support_reg = {}
+        if getattr(self, "bike", None) is not None:
+            if "seat" in self.active_supports:
+                self.ctrl.support_reg[self.gm.support_body["seat"]] = self.bike_dev.seat_reg
+            for s_ in ("r", "l"):
+                self.ctrl.support_reg[self.gm.body("calcn_" + s_)] = self.bike_dev.pedal_reg
         self.ctrl.support_tan = [self.foot_tan_reg if s.startswith("foot") else
                                  (self.bike_dev.hand_reg if s.startswith("hand") and getattr(self, "bike", None) is not None else 1.0)
                                  for s in self.active_supports]
         if getattr(self, "bike", None) is not None:
             for s in ("r", "l"):
-                self.ctrl.supports.append((self.gm.body("calcn_" + s), "pedal", self.gm.bike_pedal[s],
-                                           self.m.body_pos[self.gm.body("toes_" + s)].copy()))   # 발볼 점 (발 좌표계)
-                self.ctrl.support_tan.append(1.0)
+                pts = self.bike_dev.pedal_points(self, s)
+                for p1, _ in (pts if self.bike_dev.pedal_axle else pts[:1]):      # 발볼 안·밖 두 점 (페달 축) 또는 발볼 한 점
+                    self.ctrl.supports.append((self.gm.body("calcn_" + s), "pedal", self.gm.bike_pedal[s], p1.copy()))
+                    self.ctrl.support_tan.append(1.0)
 
     def foot_corners_local(self, s: str) -> list:
         """발바닥 네 모서리 (종골 좌표): 뒤꿈치 안·밖, 발볼(발가락 관절) 안·밖. 접촉 발은 실제 충돌 형상(_sole_corners).
@@ -1100,10 +1118,13 @@ class World:
         self.pedal_force_vec = {}
         if getattr(self, "bike", None) is not None:
             for sd_ in ("r", "l"):
-                e = self.gm.pedal_eq.get(sd_, -1)
-                rows = np.where(eqmask & (d.efc_id == e))[0] if e >= 0 else []
-                if len(rows) >= 3:
-                    self.pedal_force_vec[self.gm.body("calcn_" + sd_)] = d.efc_force[rows[:3]].copy()
+                fsum = None
+                for e in (self.gm.pedal_eq.get(sd_, -1), self.gm.pedal_eq2.get(sd_, -1)):     # 발볼 두 점 힘의 합
+                    rows = np.where(eqmask & (d.efc_id == e))[0] if e >= 0 else []
+                    if len(rows) >= 3:
+                        fsum = d.efc_force[rows[:3]].copy() if fsum is None else fsum + d.efc_force[rows[:3]]
+                if fsum is not None:
+                    self.pedal_force_vec[self.gm.body("calcn_" + sd_)] = fsum
         self._zmp()
 
     def _sole_corners(self, b: int) -> list:

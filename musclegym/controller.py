@@ -114,6 +114,9 @@ class MuscleController:
         # 지지별 수평(접선) 힘 정규화 배율. 바닥에 놓인 발은 마찰로만 수평 힘을 냄(신발 μ≈0.6–0.8 × 수직력)
         # → 비싸게 해서 고관절 근육 대신 '바닥을 옆으로 미는' 내력 해를 막음
         self.support_tan: list[float] = []
+        # 지지 body 별 반력 정규화 배율 (6 성분 모두). 자전거 안장: 물리에서 골반을 붙드는 용접이라 계획도 싸게 —
+        # 같은 배율이면 λ² 정규화가 체중을 안장·두 페달·손에 고르게 나눠 '페달 위에 서서' 두 다리가 크랭크로 맞밂
+        self.support_reg: dict = {}
         # 몸 밖 질량(케이블 스택 등)의 관성: [(body, 3x3 질량 행렬)] → 계획의 질량 행렬에 Jᵀ·M·J 로 더함
         # (외력만 주면 손을 가속할 때 장력이 같이 커지는 것을 계획이 모름)
         self.added_mass: list = []
@@ -147,6 +150,15 @@ class MuscleController:
         self.track_short = 0.0
         self.gravity_comp = True
         self.row_scale: dict = {}             # 자유도 → 계획 행 가중 배율
+        # 자유 방향 (자전거 한 바퀴 단위 제어): 크랭크와 두 다리가 함께 움직이는 고리 위 방향 t (전체 자유도 벡터).
+        # 그 방향의 가속도 s̈ 는 계획 변수 — 목표로 강제하지 않고 페달 힘 − 브레이크 − 관성이 정함 (루트처럼).
+        # free_dir_adj: t 를 지지 구속(J t = 0)에 맞게 최소 노름으로 고칠 때 바꿀 수 있는 자유도.
+        # free_dir_price: s̈ 1 rad/s² 당 선형 보상 (1단계) — 크랭크를 미는 '값'. 근육이 지렛대가 좋은 곳에서 싸게 밀고
+        # 사점에서는 덜 밂. 값 자체는 bike.py 가 한 바퀴 평균 케이던스로 천천히 조정
+        self.free_dir = None
+        self.free_dir_adj = None
+        self.free_dir_price = 0.0
+        self.free_dir_acc = 0.0
         self.hidden_applied = None          # qfrc_applied 중 계획에서 뺄 몫 (glenohumeral.py)
 
         # --- 진단 ----------------------------------------------------------
@@ -296,7 +308,7 @@ class MuscleController:
                 mujoco.mj_jac(m, d, jp, None, pt, b)
                 jp2 = np.zeros((3, m.nv))
                 mujoco.mj_jac(m, d, jp2, None, pt, sup[2])
-                Js.append(jp - jp2); regz += [self.lam_z] * 3
+                Js.append(jp - jp2); regz += [self.lam_z * self.support_reg.get(b, 1.0)] * 3
             elif kind == "ball":
                 Js.append(jp); regz += [self.lam_z * tw] * 3     # tw: 손잡이를 '가볍게 잡기' (자전거 핸들 — 팔로 몸을 버티지 않게)
             elif kind == "rope":
@@ -327,7 +339,8 @@ class MuscleController:
                 if b in self.unilateral:
                     fz_idx.append(len(regz) + 2)          # 용접 지지의 [Fx, Fy, Fz, τ…] 중 Fz (월드 z)
                     fz_body.append(b)
-                Jf.append(np.vstack([jp, jr])); regz += [self.lam_z * tw, self.lam_z * tw, self.lam_z] + [self.lam_rot] * 3
+                sr = self.support_reg.get(b, 1.0)
+                Jf.append(np.vstack([jp, jr])); regz += [self.lam_z * tw * sr, self.lam_z * tw * sr, self.lam_z * sr] + [self.lam_rot * sr] * 3
                 continue
             Jf.append(Js[-1])
         J = (np.vstack(Js) @ T) if Js else np.zeros((0, self.nind))
@@ -391,6 +404,14 @@ class MuscleController:
         else:
             bvec = np.zeros(0)
         h = Mr @ qd + cr
+        fd = None
+        if self.free_dir is not None:
+            fd = np.asarray(self.free_dir, float)[self.ind].copy()
+            if nz and self.free_dir_adj is not None:
+                cols_adj = self.col[np.asarray(self.free_dir_adj, int)]
+                cols_adj = cols_adj[cols_adj >= 0]
+                fd[cols_adj] -= np.linalg.lstsq(J[:, cols_adj], J @ fd, rcond=1e-8)[0]
+        nfd = 0 if fd is None else 1
 
         # 근육 행렬
         mujoco.mju_sparse2dense(self.R, d.actuator_moment, d.moment_rownnz, d.moment_rowadr, d.moment_colind)
@@ -414,10 +435,11 @@ class MuscleController:
                 rw[ci_] *= f_
         sc_l, sc_r = mg, 10.0
         fc = self.free_cols
-        top = np.hstack([A, JF.T * sc_l, -Mr[:, fc] * sc_r]) * rw[:, None]
+        tcols = [A, JF.T * sc_l, -Mr[:, fc] * sc_r] + ([(-Mr @ fd * sc_r)[:, None]] if nfd else [])
+        top = np.hstack(tcols) * rw[:, None]
         rhs = (h - p) * rw
         if nz:
-            bot = np.hstack([np.zeros((nz, self.nmus + nf)), J[:, fc] * sc_r]) * self.loop_weight
+            bot = np.hstack([np.zeros((nz, self.nmus + nf)), J[:, fc] * sc_r] + ([(J @ fd * sc_r)[:, None]] if nfd else [])) * self.loop_weight
             Ab = np.vstack([top, bot]); bb = np.concatenate([rhs, (bvec - J @ qd) * self.loop_weight])
         else:
             Ab, bb = top, rhs
@@ -426,8 +448,8 @@ class MuscleController:
             # 근육 부피(질량) 가중 활성 비용 Σ m_i a_i² (평균 1): 큰 근육을 쓰는 비용이 더 큼 — 같은 비용이면 작은 근육을 많이 섞음
             mm = self.mus_mass / max(float(self.mus_mass.mean()), 1e-9)
             lam_mus = self.lam_a * np.clip(mm, 0.05, 20.0)
-        reg = np.concatenate([lam_mus, np.array(regz, dtype=float) * sc_l**2, np.full(self.nfree, 1e-8)])
-        nvar = self.nmus + nf + self.nfree
+        reg = np.concatenate([lam_mus, np.array(regz, dtype=float) * sc_l**2, np.full(self.nfree + nfd, 1e-8)])
+        nvar = self.nmus + nf + self.nfree + nfd
         lo = np.full(nvar, -np.inf); hi = np.full(nvar, np.inf)
         lo[:self.nmus] = 0.0; hi[:self.nmus] = self.amax
         for i in fz_idx:
@@ -441,7 +463,7 @@ class MuscleController:
         if self.manual is not None or not self.enabled:
             a_fix = np.clip(self.manual, 0, self.amax) if self.manual is not None else np.zeros(self.nmus)
             lo[:self.nmus] = hi[:self.nmus] = a_fix
-        x0 = np.concatenate([self.a, self.lam_prev / sc_l if self.lam_prev.size == nf else np.zeros(nf), np.zeros(self.nfree)])
+        x0 = np.concatenate([self.a, self.lam_prev / sc_l if self.lam_prev.size == nf else np.zeros(nf), np.zeros(self.nfree + nfd)])
         lin = np.zeros(nvar)
         if self.met_w > 0:
             v = d.actuator_velocity[self.mus]
@@ -457,6 +479,11 @@ class MuscleController:
             lin_s = np.zeros(nvar)
             lin_s[:self.nmus] = -2.0 * self.lam_da * self.a              # λ(a − a_prev)² = λa² − 2λ a_prev·a + 상수
             lin = lin + lin_s
+        if nfd and self.free_dir_price != 0.0:
+            pr = np.zeros(nvar)
+            pr[-1] = -self.free_dir_price * sc_r          # s̈ 보상 (변수 = s̈ / sc_r)
+            lin = lin + pr
+            lin_s = pr if lin_s is None else lin_s + pr
         if self.met_w > 0 and self.two_stage:
             x = self._active_set(Ab, bb, x0, lo, hi, reg, lin_s)                # 1단계: 추종 (+ 매끄러움)
             t2 = time.perf_counter()
@@ -469,11 +496,14 @@ class MuscleController:
             x = self._active_set(Ab, bb, x0, lo, hi, reg, lin if (self.met_w > 0 or lin_s is not None) else None)
         a = x[:self.nmus]
         lam = x[self.nmus:self.nmus + nf] * sc_l
-        dr = x[self.nmus + nf:] * sc_r
+        dr = x[self.nmus + nf:self.nmus + nf + self.nfree] * sc_r
         self.a = a
         self.lam_prev = lam.copy()
         self.support_wrench = lam
         qd[fc] += dr
+        if nfd:
+            self.free_dir_acc = float(x[-1] * sc_r)
+            qd = qd + fd * self.free_dir_acc
         self.qacc_des = T @ qd
         self.h = Mr @ qd + cr
         self.tau_mus = A @ a + p

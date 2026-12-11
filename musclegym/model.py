@@ -85,6 +85,7 @@ class GameModel:
     bike_dof: int = -1
     bike_pedal: dict = field(default_factory=dict)
     pedal_eq: dict = field(default_factory=dict)
+    pedal_eq2: dict = field(default_factory=dict)       # 발볼 두 번째 점 (발이 페달 축 둘레로만 돌게)
 
     def body(self, name: str) -> int:
         return mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_BODY, name)
@@ -698,6 +699,18 @@ def build() -> GameModel:
         c.active = False
         c.solref = [0.01, 1.0]
         c.data = np.zeros(12)
+        # 두 번째 점: 발볼 안쪽·바깥쪽 두 점을 페달 축 위 두 점에 묶음 → 발은 페달 축(좌우) 둘레로만 돎.
+        # 점 하나(구 관절)면 발이 페달 위에서 비틀리고 옆으로 구르는 3 자유도를 근육이 매 순간 잡아야 함
+        # (실제 페달은 클리트·신발 바닥 마찰이 그 회전을 막음)
+        c2 = spec.add_equality()
+        c2.name = f"pedal2_{side}"
+        c2.type = mujoco.mjtEq.mjEQ_CONNECT
+        c2.objtype = mujoco.mjtObj.mjOBJ_BODY
+        c2.name1 = f"calcn_{side}"
+        c2.name2 = f"bike_pedal_{side}"
+        c2.active = False
+        c2.solref = [0.01, 1.0]
+        c2.data = np.zeros(12)
 
     myo_sim.add_posture_keyframes(spec, "myofullbody", ["standing"])
     with warnings.catch_warnings():
@@ -723,6 +736,7 @@ def build() -> GameModel:
     gm.bike_dof = int(m.jnt_dofadr[gm.joint("bike_crank")])
     gm.bike_pedal = {s: gm.body(f"bike_pedal_{s}") for s in ("r", "l")}
     gm.pedal_eq = {s: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_EQUALITY, f"pedal_{s}") for s in ("r", "l")}
+    gm.pedal_eq2 = {s: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_EQUALITY, f"pedal2_{s}") for s in ("r", "l")}
     # 크랭크는 '추종 관절'로 둠: 근육이 직접 못 움직이므로 계획은 크랭크 토크를 발-페달 힘으로만 만들어야 함
     # (자유 자유도로 두면 두 다리 관절 오차가 사점 근처에서 서로 상쇄돼 크랭크를 밀지 못함)
     gm.pelvis = gm.body("pelvis")
