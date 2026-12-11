@@ -20,8 +20,17 @@ class Bike:
         self.cadence_rpm = cadence_rpm
         self.power_W = power_W
         self.r = 0.17                      # 크랭크 길이 m (표준 170 mm)
-        self.offset0 = np.array([0.0, -0.20, -0.64])  # 고관절 중심 → 크랭크 축 (앞쪽·아래), 안장 높이에 해당
-        self.offset = self.offset0.copy()             # 기법 최적화가 안장 높이·앞뒤를 바꿈 (technique.py)
+        self.offset0 = np.array([0.0, -0.20, -0.64])  # 고관절 중심 → 크랭크 축 (앞쪽·아래), 안장 높이에 해당 (saddle_fit 이 끄면 그대로 씀)
+        self.offset = self.offset0.copy()             # 기법 최적화가 안장 높이·앞뒤를 바꿈 (technique.py): offset − offset0 만큼 더함
+        # 안장 맞춤 (몸 치수에서): 크랭크 축은 고관절에서 시트 튜브 각(seat_angle, 로드 기하 72–74°) 선 위,
+        # 거리는 아래 사점 무릎 굴곡이 knee_bdc 가 되게 (Holmes 1994: 25–35°; 역기구학 = 발볼이 페달 위, 발목은 선호각).
+        # 예전 고정값(고관절–크랭크 0.67 m)은 이 몸에서 아래 사점 무릎 44°·위 사점 121° (안장 낮음).
+        # 범위 상단 35° 를 씀: 30° 이하(안장 더 높음)는 아래 사점을 지날 때 거의 편 무릎이 과신전 쪽으로 뒤집혀 고리가 잠김 (알려진 한계)
+        self.saddle_fit = True
+        self.seat_angle = 73.0
+        self.knee_bdc = 35.0
+        self.saddle_info = {}
+        self.load_ramp = True
         self.theta0 = np.radians(60.0)
         self.kp = 250.0                    # 크랭크 각도·속도 추종 게인 (1/s²) — 앞섬각 0 에서는 속도 항(kd ≈ 32/s)이 케이던스를 잡음
         # 다리는 닫힌 고리(페달 위치가 정해지면 고관절·무릎이 거의 정해짐) → 다리 관절은 약하게, 과제(크랭크)만 세게 추종.
@@ -144,6 +153,32 @@ class Bike:
                 x[j] = np.clip(x[j], rng[j][0] + 0.02, rng[j][1] - 0.02)
         return x
 
+    def _fit_saddle(self, w, q, hip, x0):
+        """고관절 → 크랭크 축 오프셋: 시트 튜브 각 선 위에서 오른발 아래 사점(θ=0) 무릎 굴곡 = knee_bdc 인 거리 (이분법).
+        거리가 멀수록 무릎이 펴짐."""
+        a = np.radians(self.seat_angle)
+        u = np.array([0.0, -np.cos(a), -np.sin(a)])            # 앞(−y)·아래
+        a_pref = np.radians(self.ankle_mean + self.ankle_amp * np.cos(-np.radians(self.ankle_phase)))
+        kb = np.radians(self.knee_bdc)
+
+        def knee(dist):
+            c = hip + dist * u
+            x = np.array([1.2, 1.8] + [0.0] * (len(x0) - 2))        # 굽힌 다리에서 시작해 위 사점 → 아래 사점으로 이어 풂 (같은 가지)
+            for th in np.radians(np.arange(180.0, -1.0, -30.0)):
+                x = self._ik(w, q, "r", self._pedal_pos(c, "r", th, self.px["r"]), a_pref, x)
+            return float(x[1])
+
+        lo, hi = 0.55, 0.85
+        for _ in range(16):
+            mid = 0.5 * (lo + hi)
+            if knee(mid) > kb:
+                lo = mid
+            else:
+                hi = mid
+        dist = 0.5 * (lo + hi)
+        self.saddle_info = dict(dist=dist, knee_bdc=np.degrees(knee(dist)))
+        return dist * u
+
     def setup_pre(self, w, q0):
         """배치 전: 시작 자세의 루트 기준으로 크랭크 위치와 각도별 다리 역기구학 표를 만듦. 다리 관절을 넣은 q 반환."""
         m = w.m
@@ -166,7 +201,8 @@ class Bike:
                 x0[s] = np.array([0.6, 0.9, 0.0, 0.0, 0.0, 0.0])
         # 발 좌우 축 (종골 좌표) = 시작 자세(선 자세 발)에서 월드 x 방향 — 서 있을 때의 발끝 벌림 그대로 페달에 올림
         self.axis_local = {s: sd.xmat[w.gm.body("calcn_" + s)].reshape(3, 3).T @ np.array([1.0, 0.0, 0.0]) for s in ("r", "l")}
-        c = hip + self.offset
+        base = self._fit_saddle(w, q, hip, x0["r"]) if self.saddle_fit else self.offset0
+        c = hip + base + (self.offset - self.offset0)          # 기법 최적화의 안장 조정은 맞춘 위치 위에 더함
         self.c_rel = c - root0
         self.c0x = float(c[0])            # 이 순간의 크랭크 x — 페달 위치는 크랭크 기준으로 저장해야 배치(루트를 x=0 으로 옮김) 뒤에도 맞음
         ths = np.radians(np.arange(0, 360, 5))
@@ -330,9 +366,13 @@ class Bike:
         """브레이크 토크 크기. torque 모드 = 목표 케이던스에서 목표 파워가 되는 일정 토크.
         power 모드 = 실제 각속도에서 목표 파워 (실험실 에르고미터의 일정 파워 모드; 느려지면 토크가 커짐 — 아주 느릴 때는
         목표 각속도의 절반 기준으로 상한, 출발 때 멈추지 않게)."""
+        # 부하는 케이던스 출발 램프와 함께 걸림 (에르고미터 시험은 무부하로 돌리기 시작한 뒤 부하를 검 — 측정은 5 초 뒤부터).
+        # 정지 상태에서 일정 파워 모드는 토크가 2 배 (P / 0.5ω) 라, 안장을 문헌 높이로 올리면 아래 사점에서 거의 편 다리를 세게 밀다
+        # 무릎이 0° 를 넘어 과신전 쪽으로 뒤집혀 고리가 잠김 (아래 '알려진 한계')
+        lr = (1.0 - np.exp(-self.t / self.ramp_tau)) if self.load_ramp else 1.0
         if self.brake_mode == "power":
-            return self.power_W / max(abs(om), 0.5 * self.omega_set, 0.5)
-        return self.power_W / max(self.omega_set, 0.5)
+            return lr * self.power_W / max(abs(om), 0.5 * self.omega_set, 0.5)
+        return lr * self.power_W / max(self.omega_set, 0.5)
 
     def brake(self, w):
         """브레이크 토크 적용. 거꾸로 돌리면 반대 방향."""
