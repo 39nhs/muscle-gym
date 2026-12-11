@@ -8,6 +8,7 @@
   MuJoCo 의 딱딱한 한계(뼈끼리 닿음)는 해부학적 끝에서 25° 바깥으로 옮김 (`body.BONE_MARGIN`).
   인대 토크가 τ_cap 을 넘으면 그 관절 인대 손상(염좌) 판정 — joints.py 의 각도 기준 대신 '실제로 걸린 힘' 기준.
   인대가 느슨해지면(joints.lax) 저항이 시작하는 각도가 바깥으로 밀림 (최대 +8°).
+  팔꿈치 신전 끝만은 뼈 막힘이라 파열 기준을 사체 과신전 손상 모멘트(56 Nm)로 따로 둠 (ELBOW_EXT_INJ).
 
 관절과 손가락 모두 같은 식. 종속(결합) 관절, 살 출렁임, 요추(굴곡-이완 모델이 따로 있음)는 뺌.
 제어기는 qfrc_applied 를 외력 항으로 계획에 넣으므로 근육 계획도 이 저항을 앎 (기대면 근육을 덜 씀)."""
@@ -21,6 +22,11 @@ import numpy as np
 LIG_K_FRAC = 0.3      # 처음 기울기 = 근육 최대 토크 합 × 0.3 / rad
 LIG_B = float(os.environ.get("MG_LIGB", "25"))          # 지수 /rad (12 면 무릎이 50 kg 스쿼트 잠금에서 ~10° 과신전 → 백스쿼트 50 kg 2 → 1 회)
 LIG_RUPTURE = 0.4              # 인대 토크가 근육 최대 토크 합의 40 % 를 0.1 초 넘으면 파열 (조정값 — 무릎 237 · 팔꿈치 33 Nm; 보통 운동 최대 0.28)
+# 팔꿈치 신전 끝은 뼈 막힘 (주두가 주두와에 걸림, 단단한 끝느낌) — 인대가 아니라 뼈가 받음.
+# 파열(손상) 기준은 근육 용량 비율 대신 사체 동적 과신전 시험의 손상 모멘트: 50 % 위험 56 Nm (어떤 손상이든), 탈구 93 Nm
+# (Duma 등, 여성 팔꿈치 24 개 — 남성은 더 셀 것이므로 보수적). 근육 용량 비율(33 Nm)로는 물구나무 잠근 팔이 0.7–1.0 s 에 '인대 파열'.
+ELBOW_EXT_INJ = float(os.environ.get("MG_ELBEXT_INJ", "56"))
+ELBOW_EXT_KX = float(os.environ.get("MG_ELBEXT_KX", "1"))   # 뼈 막힘 기울기 배율 (시험용, 문헌 값 없음 — ×4 면 물구나무 ×1 이 부상 없이 2.1 s 에 넘어짐)
 LAX_SHIFT = np.radians(8.0)   # 인대 느슨함 1 일 때 저항 시작이 밀리는 각도
 
 
@@ -63,6 +69,13 @@ class Ligaments:
         cap = np.abs(R[:, self.dof]).T @ np.abs(F0)
         self.cap = np.maximum(cap, 0.5)
         self.K = LIG_K_FRAC * self.cap
+        self.K_lo = self.K.copy()                    # 아래 끝(굽힘 반대쪽) 기울기
+        self.rupt_hi = LIG_RUPTURE * self.cap        # 끝별 파열 토크 (Nm)
+        self.rupt_lo = LIG_RUPTURE * self.cap
+        for i, nm in enumerate(self.names):
+            if nm.startswith("elbow_flexion"):       # 아래 끝 = 신전 끝 = 뼈 막힘
+                self.K_lo[i] *= ELBOW_EXT_KX
+                self.rupt_lo[i] = ELBOW_EXT_INJ
         self.val = np.zeros(len(self.jids))
         self.torque = np.zeros(len(self.jids))
         self.enabled = True
@@ -93,7 +106,7 @@ class Ligaments:
             e_lo = (self.lo - shift - self._tear_shift()) - q
             B = LIG_B
             t_hi = np.where(e_hi > 0, -self.K * np.expm1(np.minimum(B * e_hi, 30.0)) / B, 0.0)
-            t_lo = np.where(e_lo > 0, self.K * np.expm1(np.minimum(B * e_lo, 30.0)) / B, 0.0)
+            t_lo = np.where(e_lo > 0, self.K_lo * np.expm1(np.minimum(B * e_lo, 30.0)) / B, 0.0)
             val = t_hi + t_lo
             # 끝범위 안에서는 약한 점성 (튕김 방지): 저항 기울기의 1 %
             inz = (e_hi > 0) | (e_lo > 0)
@@ -134,7 +147,8 @@ class Ligaments:
         if not hasattr(self, "_rupt_ok"):
             light = set(getattr(w, "light_dofs", []))       # 손가락·손목: 근육 용량이 작아 비율이 불안정, 봉을 쥘 때 끝에 닿음
             self._rupt_ok = np.array([int(d_) not in light for d_ in self.dof])
-        over = (np.abs(self.torque) > LIG_RUPTURE * self.cap) & self._rupt_ok
+        lim = np.where(self.torque > 0, self.rupt_lo, self.rupt_hi)    # 양(+) 토크 = 아래 끝에서 밀어냄
+        over = (np.abs(self.torque) > lim) & self._rupt_ok
         self._over_t = np.where(over, getattr(self, "_over_t", np.zeros(len(self.jids))) + dt, 0.0)
         for i in np.nonzero(self._over_t > 0.1)[0]:
             k = self.joint_key[i]
@@ -146,7 +160,7 @@ class Ligaments:
             jh.sprain[gi] = 0.9
             jh.lax[gi] = min(1.0, jh.lax[gi] + 1.0)
             jh.effusion[gi] += 25.0
-            w.log(f"{JOINTS[k][2]} 인대 파열! ({self.names[i]} 끝범위 저항 {abs(self.torque[i]):.0f} Nm > 근육 최대의 {LIG_RUPTURE:.0%})")
+            w.log(f"{JOINTS[k][2]} 인대 파열! ({self.names[i]} 끝범위 저항 {abs(self.torque[i]):.0f} Nm > 파열 기준 {lim[i]:.0f} Nm)")
             w.result = w.result or "부상"
             self._over_t[i] = 0.0
 
