@@ -178,10 +178,10 @@
 | 케이블 머신 마찰 | 도르래·가이드 마찰 스택 무게의 ~5–10 % (기계마다 다름) → 6 % | 측정 보고 다양 (조정값) |
 | 벤치프레스 최소 속도 역치(MVT) | ~0.17 m/s | González-Badillo & Sánchez-Medina 2010 *Int J Sports Med* (기억) |
 | 사이클 무릎·발목 각도 범위 | 무릎 ~30–110°, 발목 앵클링 ~20° → 모델 무릎 26–111°, 발목 −13~+4° | Bini 2011 *Sports Med* 리뷰 (기억) |
-| 사이클 총효율(gross efficiency) | 18–23 % (모델 5–9 % — 무부하 기본 비용 과다, 알려진 한계) | Ettema & Lorås 2009 *Eur J Appl Physiol* (기억) |
-| 사이클 델타 효율 | 22–28 % (모델 ~21 %) | Coyle 1992 *Med Sci Sports Exerc*; Ettema & Lorås 2009 (기억) |
+| 사이클 총효율(gross efficiency) | 18–23 % (모델 100 W 21.8 % · 150 W 23.0 % 순효율, 12-11 한 바퀴 제어 뒤 — 아래 절) | Ettema & Lorås 2009 *Eur J Appl Physiol* (기억) |
+| 사이클 델타 효율 | 22–28 % (모델 ~21 %, 한 바퀴 제어 전 값) | Coyle 1992 *Med Sci Sports Exerc*; Ettema & Lorås 2009 (기억) |
 | 근육 에너지 모델 | 활성·유지열 + 단축열 + 일, 유산소 회복 계수 1.5 → 모델: 125 W/kg × 활성 + 2.5 × 양의 일 + 0.3 × 음의 일 | Umberger, Gerritsen & Martin 2003 *Comput Methods Biomech Biomed Eng* (기억, 단순화) |
-| 무부하 페달링 대사 | 안정 대비 ~100–150 W (60 rpm) (모델 609 W) | Hansen 2004 등 (기억) |
+| 무부하 페달링 대사 | 안정 대비 ~100–150 W (60 rpm) (모델 609 → 197 W, 아래 절) | Hansen 2004 등 (기억) |
 | 조용히 선 자세 근육 비용 | 누운 안정 대비 +~10–30 % (≈ +20–30 W), 척추기립근 근전도 2–5 % MVC (모델 45 W) | Levine 2000 등 (기억) |
 | 몸통 굴곡 최대 토크 | 남성 150–250 Nm → 복직근·복사근 ×1.8 (~227 Nm) | 등척성 몸통 근력 연구 (기억) |
 | 근력 운동 중 혈압 | 크게 오름 (다리 프레스 평균 320/250) — 짧은 세트의 에너지는 대부분 PCr·해당이라 대사성 혈관 확장은 작음 | MacDougall 1985 (위 표) |
@@ -396,3 +396,9 @@
   인용되는 범위(2021 *Sports Med Health Sci* 표)이고 Bini 2011 리뷰 초록은 25–30°. 모델은 30° 이하에서 출발 때 무릎이 과신전 쪽으로 뒤집혀 35° 를 씀.
 - 조정값: 안장 반력 정규화 ×0.01, 페달 ×0.05, 케이던스 PI (1.5 /s, 0.6 /s²), 값 1 당 크랭크 토크 150 Nm (단위 환산), 시트 튜브 73° (로드 기하 72–74°),
   무릎 역기구학 부드러운 상한 130° (관절 범위 0–140°).
+
+## 물구나무 어깨 (12-11, 조사만)
+- 앞 삼각근은 굴곡 120° 까지 가장 효과적인 굴곡근 중 하나: Ackland, Pak, Richardson & Pandy 2008 *J Anat* 213:383–390 ([PubMed 18691376](https://pubmed.ncbi.nlm.nih.gov/18691376/)) — 초록만, 그림 수치는 못 읽음 (봇 차단)
+- 삼각근 앞부분 평균 최대 모멘트암 35.5 mm: 어깨 근육 모멘트암 체계적 고찰 ([PMC6284439](https://pmc.ncbi.nlm.nih.gov/articles/PMC6284439))
+- 머리 위 고범위 모멘트암 사체 연구 (견갑면 144° 까지): TU Dresden 2022 ([요약](https://fis.tu-dresden.de/portal/de/publications/moment-arms-of-the-deltoid-infraspinatus-and-teres-minor-muscles-for-movements-with-high-range-of-motion-a-cadaveric-study(42688c72-e5e5-4ed7-a519-c19a11575272).html))
+- 모델 값 (측정): DELT1 굴곡 모멘트암 0–60° 38–45 mm, 90° 27, 110° 7 → 120° 에서 반대 방향 +3 mm, 172° +29 mm (팔을 내리는 쪽); 한 팔 순 거상 토크 172° 20.6 Nm vs 필요 ~28 Nm
