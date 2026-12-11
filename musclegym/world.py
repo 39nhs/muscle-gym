@@ -16,6 +16,7 @@ from .physiology import Physiology
 from .poses import ACT_BY_KEY, ACTIVITIES, Activity, expand, root_quat
 from . import technique as _technique
 TIP_ZMP, TIP_T = float(os.environ.get("MG_TIPZ", "1.5")), float(os.environ.get("MG_TIPT", "0.2"))   # 발이 바닥을 당길 수 없음: 실제 압력중심이 발 밖 1.5 배로 0.2 초 → 발 구속 풀림
+FOOT_SETTLE = 0.5        # 접촉 발: 시작 뒤 이 시간 동안만 용접 (몸·기구 무게가 처음 실리는 충격 — 초기화), 그다음 접촉만
 REACT_DELAY = 0.15       # 예상 못 한 밀림에 대한 반응 지연 s (긴 잠복 반사 ~50–100 ms, 의도적 ~150 ms)
 GH_RS = 0.01          # 상완골두 미끄럼 행 가중 배율: 작은 전단은 수동 구조(관절낭·음압)가 받음 — 30 이면 서 있기만 해도 극상근·대원근이 전단을 0 으로 맞추느라 +2 W (37 W)
 GH_KP = 40.0          # 상완골두 위치 추종 이득 (팔다리 150 의 약 1/4)
@@ -186,7 +187,9 @@ class World:
         # 관절만 따로 추종하면 0.1 초 늦게 따라오는 동안 무게중심이 앞뒤로 흔들리고, 그 가속을 발 마찰(수평 반력)이 내야 해서
         # 무릎·고관절에 정적 요구보다 큰 토크가 걸렸음 (12-11 조사: 백스쿼트 50 kg 발 수평 반력 ~140 N → 무릎 +30 Nm)
         # 실험 결과 기본 끔: 백스쿼트 35 kg 4 → 1–3 회 (관절 추종과 싸워 자세 오차 6–8°). 50 kg 은 그대로 2 회
-        self.task_h = False
+        # 수평 무게중심 과제: 발이 용접일 땐 용접이 넘어지는 몸을 붙잡아 줘서 필요 없었고 반복 수만 줄였음. 발이 접촉이면
+        # 무게중심을 발 위에 두는 건 제어가 해야 함 (없으면 고블릿 16 kg · 백스쿼트 30 kg 이 바닥에서 뒤로 넘어짐)
+        self.task_h = os.environ.get("MG_TASKH", "1" if os.environ.get("MG_FOOTCONTACT") == "1" else "0") == "1"
         self.task_h_joints = ("ankle_angle", "hip_flexion")
         self._task_z = None
         self._task_v = self._task_vf = self._task_af = 0.0
@@ -226,6 +229,9 @@ class World:
         self.status = ""
         self.perturbs: list = []
         self._pert_prev = np.zeros(m.nv)
+        # 바닥 발 = 접촉·마찰 (1단계, 실험): 아직 기본 끔 — 한 스텝 제어기가 용접 없이는 무거운 스쿼트 바닥에서 균형을 못 잡음
+        # (백스쿼트 50 kg 1 회 뒤 넘어짐, 30 kg · 바닥 데드리프트 느려져 2 회, 선 자세 35.5 W). 앞을 내다보는 제어(4단계) 뒤 기본으로.
+        self.foot_contact = os.environ.get("MG_FOOTCONTACT") == "1"
         self.fall_physics = True        # 붕괴 판정 뒤 바닥 지지 구속을 풀어 실제로 넘어짐 (False = 예전처럼 손발 고정)
         self.result = ""
         self.pose_err = 0.0
@@ -316,7 +322,7 @@ class World:
         # 지지점이 한 종류(손만/발만)인 동작은 키프레임을 미리 균형 잡는다:
         #   바닥 = 무게중심을 손/발 위로, 매달리기 = 무게중심을 봉 바로 아래로 (설계된 몸 방향 그대로)
         kinds = {s[:4] for s in act.supports}
-        if self.stand_solve and set(act.supports) == {"foot_r", "foot_l"} and len(act.frames) >= 2:
+        if self.stand_solve and set(act.supports) == {"foot_r", "foot_l"} and (len(act.frames) >= 2 or self.foot_contact):
             self._stand_solve(act)                         # 두 발 동작: 발바닥 평행 + 무게중심 발 중앙 (실험적, 기본 끔)
             if self.reserve_bottom and act.key in _technique.SQUATS and sum(self.body.equip.values()) > 0:
                 # 무게를 든 스쿼트: 바닥 자세 정강이 기울기 = 정지해 버틸 수 있는 하중 여유가 가장 큰 값 (깊이·균형 유지, 무게·근력·피로에 따라).
@@ -383,6 +389,9 @@ class World:
                 kind = "rope"      # 줄에 매달린 링: 수평으로 당기거나 밀 수 없음 (손잡이가 손을 따라 흔들림)
             elif s.startswith("hand") and act.prop in ("bar", "pole", "bike"):
                 kind = "ball"
+            elif s.startswith("foot") and self.foot_contact and act.prop != "bike" and all(x.startswith("foot") for x in act.supports):
+                # 두 발로만 서는 동작만 (푸시업처럼 발끝으로 짚는 동작은 접촉 모양이 발바닥이 아님 — 손과 함께 2단계)
+                kind = "contact"   # 바닥을 디딘 발: 용접 없이 발바닥-바닥 접촉·마찰만 (미끄러짐·들림·넘어짐이 물리로)
             else:
                 kind = "weld"
             self.sup_kind[s] = kind
@@ -394,7 +403,7 @@ class World:
                 m.eq_data[e, 0:6] = 0.0
                 m.eq_data[e, 6:10] = [1, 0, 0, 0]
                 m.eq_data[e, 10] = 1.0
-            d.eq_active[e] = 1
+            d.eq_active[e] = 1      # 접촉 발도 처음 FOOT_SETTLE 초는 용접 (시작 자세에 몸·기구 무게가 실리는 동안 — 초기화)
             self.active_supports.append(s)
         for s in self.gm.support_eq:
             if s not in act.supports:
@@ -962,7 +971,8 @@ class World:
         return p.copy()
 
     def _sync_supports(self):
-        self.ctrl.supports = [(self.gm.support_body[s], self.sup_kind[s]) for s in self.active_supports]
+        self.ctrl.supports = [(self.gm.support_body[s], "weld" if self.sup_kind[s] == "contact" else self.sup_kind[s])
+                              for s in self.active_supports]
         # 한쪽 방향 지지: 발은 바닥을 밀기만 (수직 반력 ≥ 0) — 용접 구속이라 계획이 '바닥을 당기는' 힘을 고를 수 있었음
         self.ctrl.unilateral = {self.gm.support_body[s] for s in self.active_supports if s.startswith("foot")}
         # 발바닥 네 모서리 (종골 좌표): 뒤꿈치 안·밖, 발볼(발가락 관절) 안·밖 — 압력중심이 이 안에만
@@ -971,10 +981,14 @@ class World:
             for s in self.active_supports:
                 if s.startswith("foot"):
                     b = self.gm.support_body[s]
-                    toe = self.m.body_pos[self.gm.body("toes" + s[-2:])]
-                    lat = np.array([0.0, 0.0, 0.04])
-                    heel = np.array([-0.02, -0.03, 0.0])
-                    self.ctrl.foot_corners[b] = [heel + lat, heel - lat, toe + lat * 1.2, toe - lat * 1.2]
+                    if self.sup_kind.get(s) == "contact":
+                        self.ctrl.foot_corners[b] = self._sole_corners(b)     # 실제 충돌 형상 기준
+                    else:
+                        # 용접 발: 예전 값 (뒤꿈치가 실제 접촉보다 뒤 — 용접이 받쳐 주니 계획 여유로 남겨 둠, 바꾸면 백스쿼트 50 kg 2 → 1 회)
+                        toe = self.m.body_pos[self.gm.body("toes" + s[-2:])]
+                        lat = np.array([0.0, 0.0, 0.04])
+                        heel = np.array([-0.02, -0.03, 0.0])
+                        self.ctrl.foot_corners[b] = [heel + lat, heel - lat, toe + lat * 1.2, toe - lat * 1.2]
             if self.bench_cop and getattr(self, "act", None) is not None and self.act.prop == "bench":
                 # 벤치에 누움: 등(몸통)·엉덩이(골반 뒷면)가 벤치를 밀기만 (몸통·골반 좌표: x 앞, y 위, z 옆).
                 # 6 축 용접이면 계획이 벤치를 '당겨' 몸을 붙들고 비트는 힘을 씀 (실제로는 마찰 안에서 미는 힘뿐)
@@ -1017,6 +1031,9 @@ class World:
         amax = self.phys.amax()
         gi = self.anat.group_index(GRIP_GROUP)
         for s in self.active_supports:
+            if self.sup_kind.get(s) == "contact":
+                self.sup_force_vec[s] = self._foot_contact_force(s)
+                continue
             e = self.sup_eq[s]
             rows = np.where(eqmask & (d.efc_id == e))[0]
             if len(rows) < 3:
@@ -1054,6 +1071,64 @@ class World:
                     self.pedal_force_vec[self.gm.body("calcn_" + sd_)] = d.efc_force[rows[:3]].copy()
         self._zmp()
 
+    def _sole_corners(self, b: int) -> list:
+        """발바닥 네 모서리 (종골 좌표): 종골의 실제 충돌 형상에서 바닥 쪽(−y) 가장 낮은 표면 점들의 앞뒤·좌우 끝, 4 mm 안쪽.
+        예전 손으로 넣은 값은 뒤꿈치가 실제 접촉보다 2.8 cm 뒤, 1 cm 아래라 계획이 '발이 없는 곳'에 압력중심을 둘 수 있었음."""
+        cache = getattr(self, "_sole_cache", {})
+        if b in cache:
+            return cache[b]
+        m = self.m
+        pts = []
+        for g in range(m.ngeom):
+            if m.geom_bodyid[g] != b or not (m.geom_contype[g] or m.geom_conaffinity[g]):
+                continue
+            Rg = np.zeros(9); mujoco.mju_quat2Mat(Rg, m.geom_quat[g]); Rg = Rg.reshape(3, 3)
+            gp, sz, ty = m.geom_pos[g], m.geom_size[g], m.geom_type[g]
+            if ty == mujoco.mjtGeom.mjGEOM_CAPSULE:
+                for u in np.linspace(-1, 1, 41):
+                    c = gp + Rg[:, 2] * sz[1] * u
+                    for a in np.linspace(0, 2 * np.pi, 24, endpoint=False):
+                        pts.append(c + sz[0] * (np.cos(a) * Rg[:, 0] + np.sin(a) * Rg[:, 1]))
+            elif ty in (mujoco.mjtGeom.mjGEOM_ELLIPSOID, mujoco.mjtGeom.mjGEOM_SPHERE):
+                r3 = sz[:3] if ty == mujoco.mjtGeom.mjGEOM_ELLIPSOID else np.full(3, sz[0])
+                for a in np.linspace(0, 2 * np.pi, 36, endpoint=False):
+                    for e in np.linspace(-np.pi / 2, np.pi / 2, 19):
+                        pts.append(gp + Rg @ (r3 * np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])))
+        pts = np.array(pts)
+        if not len(pts):
+            out = [np.array([0.0, -0.02, 0.03]), np.array([0.0, -0.02, -0.03]), np.array([0.17, -0.02, 0.03]), np.array([0.17, -0.02, -0.03])]
+        else:
+            ymin = pts[:, 1].min()
+            sole = pts[pts[:, 1] < ymin + 0.004]
+            inset = float(os.environ.get("MG_SOLE_INSET", "0.02"))   # 2 cm 안쪽: 끝(4 mm)에 압력중심을 두면 작은 오차에도 발이 들려 넘어짐 (기능적 지지면 ≈ 발의 60–70 %)
+            x0, x1 = sole[:, 0].min() + inset, sole[:, 0].max() - inset
+            z0, z1 = sole[:, 2].min() + inset, sole[:, 2].max() - inset
+            y = float(ymin)
+            out = [np.array([x0, y, z1]), np.array([x0, y, z0]), np.array([x1, y, z1]), np.array([x1, y, z0])]
+        cache[b] = out
+        self._sole_cache = cache
+        return out
+
+    def _foot_contact_force(self, s: str) -> np.ndarray:
+        """발(종골·발가락·거골)이 바닥에서 받는 접촉 힘 합 (월드 N, 몸이 받는 방향)."""
+        m, d = self.m, self.d
+        side = s[-2:]
+        feet = {self.gm.body(n + side) for n in ("calcn", "toes", "talus") if mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n + side) >= 0}
+        F = np.zeros(3)
+        f6 = np.zeros(6)
+        for i in range(d.ncon):
+            c = d.contact[i]
+            b1, b2 = m.geom_bodyid[c.geom1], m.geom_bodyid[c.geom2]
+            if b2 in feet and b1 == 0:
+                sgn = 1.0                                    # geom1(바닥) 이 geom2(발) 에 주는 힘
+            elif b1 in feet and b2 == 0:
+                sgn = -1.0
+            else:
+                continue
+            mujoco.mj_contactForce(m, d, i, f6)
+            F += sgn * (c.frame.reshape(3, 3).T @ f6[:3])
+        return F
+
     def _foot_contact_up(self, s: str) -> float:
         """지지 발(뒤꿈치·발가락 하위 트리)의 바닥 접촉 수직 반력 합 (N, 위 방향)."""
         m, d = self.m, self.d
@@ -1072,7 +1147,7 @@ class World:
     def _zmp(self):
         """ZMP(영모멘트점)가 지지 다각형(손/발 영역의 볼록 껍질) 안에 있는지로 균형 판정."""
         d = self.d
-        welds = [s for s in self.active_supports if self.sup_kind.get(s) == "weld"]
+        welds = [s for s in self.active_supports if self.sup_kind.get(s) in ("weld", "contact")]
         if not welds or "back" in self.active_supports or "seat" in self.active_supports:   # 벤치·의자에 앉거나 누우면 넘어질 일이 없음
             self.zmp = None
             return
@@ -1252,7 +1327,8 @@ class World:
         if not self.fall_physics or self.phys.god_mode or self.t_act < 0.5:
             return
         sup = self.active_supports
-        if not sup or not all(s_.startswith("foot") for s_ in sup) or self.bike is not None:
+        if not sup or not all(s_.startswith("foot") for s_ in sup) or self.bike is not None \
+                or any(self.sup_kind.get(s_) == "contact" for s_ in sup):     # 접촉 발: 넘어짐은 물리가 (규칙 불필요)
             self._tip_t = 0.0
             return
         zr = self._true_cop_ratio(sup)
@@ -1496,6 +1572,10 @@ class World:
                     self.gh.update(dtc)
                 if self.lig is not None:
                     self.lig.check(dtc)
+                if self.t_act > FOOT_SETTLE:
+                    for s_ in self.active_supports:
+                        if self.sup_kind.get(s_) == "contact" and d.eq_active[self.sup_eq[s_]]:
+                            d.eq_active[self.sup_eq[s_]] = 0      # 이제부터 발은 접촉·마찰만
                 self._evaluate(dtc)
                 self._tip_check(dtc)
                 self._collapse_check(dtc)
