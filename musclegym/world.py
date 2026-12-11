@@ -15,6 +15,7 @@ from .body import Body, Genome
 from .physiology import Physiology
 from .poses import ACT_BY_KEY, ACTIVITIES, Activity, expand, root_quat
 from . import technique as _technique
+from .stepping import Stepper
 TIP_ZMP, TIP_T = float(os.environ.get("MG_TIPZ", "1.5")), float(os.environ.get("MG_TIPT", "0.2"))   # 발이 바닥을 당길 수 없음: 실제 압력중심이 발 밖 1.5 배로 0.2 초 → 발 구속 풀림
 FOOT_SETTLE = 0.5        # 접촉 발: 시작 뒤 이 시간 동안만 용접 (몸·기구 무게가 처음 실리는 충격 — 초기화), 그다음 접촉만
 REACT_DELAY = 0.15       # 예상 못 한 밀림에 대한 반응 지연 s (긴 잠복 반사 ~50–100 ms, 의도적 ~150 ms)
@@ -256,6 +257,16 @@ class World:
         self.target_qpos = self.stand_qpos.copy()
         self.pose_override = None
         self._pose_move = None
+        # 발 내딛기 반응 (stepping.py): 외삽 무게중심이 발 밖이면 한 발을 풀어 옮기고 다시 고정.
+        # 실험 기능, 기본 끔: 밀기 90–250 N 에서 1–3 걸음(25–59 cm)은 나오지만 넘어지는 한계는 그대로(80–90 N)이고,
+        # 끝이 '넘어짐' 대신 디딘 발 거골하 인대 파열인 경우가 많음 (용접 발이 기울기 모멘트를 발목 인대로 보냄) — docs/FEATURES.md
+        self.stepping = False
+        self.step_acts = ("stand", "march", "walk")
+        self.balance_com = True        # 포착점 무게중심 균형 (stepping.Stepper.com_task)
+        # 한 발·물구나무에 같은 포착점 균형을 처음부터 쓸 동작 (stepping.Stepper.balance_skill). 실험 기능, 기본 끔:
+        # 근력 ×1·×3 모두 0.3–0.9 s 에 팔꿈치(물구나무)·무릎/발목(피스톨) 끝범위 인대 파열로 끝나 균형 차이를 잴 수 없었음
+        self.balance_acts = ()
+        self.stepper = Stepper(self)
         self.start("stand")
 
     # ------------------------------------------------------------------
@@ -513,6 +524,8 @@ class World:
         self.ctrl.task_h_dofs = np.zeros(0, int)       # 동작마다 보정 관절이 다름
         self.bal_dq[:] = 0
         self.bal_int[:] = 0
+        if getattr(self, "stepper", None) is not None:
+            self.stepper.reset()
         self._prev_comvel = None
         self._com_acc[:] = 0
         self.history.clear()
@@ -980,15 +993,8 @@ class World:
         if self.foot_cop:
             for s in self.active_supports:
                 if s.startswith("foot"):
-                    b = self.gm.support_body[s]
-                    if self.sup_kind.get(s) == "contact":
-                        self.ctrl.foot_corners[b] = self._sole_corners(b)     # 실제 충돌 형상 기준
-                    else:
-                        # 용접 발: 예전 값 (뒤꿈치가 실제 접촉보다 뒤 — 용접이 받쳐 주니 계획 여유로 남겨 둠, 바꾸면 백스쿼트 50 kg 2 → 1 회)
-                        toe = self.m.body_pos[self.gm.body("toes" + s[-2:])]
-                        lat = np.array([0.0, 0.0, 0.04])
-                        heel = np.array([-0.02, -0.03, 0.0])
-                        self.ctrl.foot_corners[b] = [heel + lat, heel - lat, toe + lat * 1.2, toe - lat * 1.2]
+                    # 접촉 발 = 실제 충돌 형상 기준, 용접 발 = 예전 값 (foot_corners_local)
+                    self.ctrl.foot_corners[self.gm.support_body[s]] = self.foot_corners_local(s)
             if self.bench_cop and getattr(self, "act", None) is not None and self.act.prop == "bench":
                 # 벤치에 누움: 등(몸통)·엉덩이(골반 뒷면)가 벤치를 밀기만 (몸통·골반 좌표: x 앞, y 위, z 옆).
                 # 6 축 용접이면 계획이 벤치를 '당겨' 몸을 붙들고 비트는 힘을 씀 (실제로는 마찰 안에서 미는 힘뿐)
@@ -1011,6 +1017,35 @@ class World:
                 self.ctrl.supports.append((self.gm.body("calcn_" + s), "pedal", self.gm.bike_pedal[s],
                                            self.m.body_pos[self.gm.body("toes_" + s)].copy()))   # 발볼 점 (발 좌표계)
                 self.ctrl.support_tan.append(1.0)
+
+    def foot_corners_local(self, s: str) -> list:
+        """발바닥 네 모서리 (종골 좌표): 뒤꿈치 안·밖, 발볼(발가락 관절) 안·밖. 접촉 발은 실제 충돌 형상(_sole_corners).
+        용접 발은 예전 값 (뒤꿈치가 실제 접촉보다 뒤 — 용접이 받쳐 주니 계획 여유로 남겨 둠, 바꾸면 백스쿼트 50 kg 2 → 1 회)."""
+        if self.sup_kind.get(s) == "contact":
+            return self._sole_corners(self.gm.support_body[s])
+        toe = self.m.body_pos[self.gm.body("toes" + s[-2:])]
+        lat = np.array([0.0, 0.0, 0.04])
+        heel = np.array([-0.02, -0.03, 0.0])
+        return [heel + lat, heel - lat, toe + lat * 1.2, toe - lat * 1.2]
+
+    def weld(self, s: str, pos=None, quat=None):
+        """풀었던 발(손)을 다시 바닥에 고정 (용접). pos·quat 를 주면 그 자리·자세로 (구속이 발을 그쪽으로 당김), 아니면 지금 그대로."""
+        if s in self.active_supports:
+            return
+        m, d = self.m, self.d
+        b = self.gm.support_body[s]
+        mid = self.gm.support_mocap[s]
+        d.mocap_pos[mid] = d.xpos[b] if pos is None else pos
+        d.mocap_quat[mid] = d.xquat[b] if quat is None else quat
+        e = self.gm.support_eq[s]
+        m.eq_data[e, 0:6] = 0.0
+        m.eq_data[e, 6:10] = [1, 0, 0, 0]
+        m.eq_data[e, 10] = 1.0
+        self.sup_kind[s] = "weld"
+        self.sup_eq[s] = e
+        d.eq_active[e] = 1
+        self.active_supports.append(s)
+        self._sync_supports()
 
     def release(self, s: str):
         if s in self.active_supports:
@@ -1485,9 +1520,13 @@ class World:
                 if k % (self.ctrl_every * 5) == 0:
                     self._balance()
                 tgt = self._target() + self.bal_dq
+                if self.stepper.state != "idle":
+                    tgt = self.stepper.modify(tgt)
                 self.ctrl.set_target(tgt)
                 self._ref_derivs()
+                self.stepper.ref(self.ctrl)
                 self._task_ref(tgt, dtc)
+                self.stepper.com_task(self.ctrl)
                 self.target_qpos = self.ctrl.q_target.copy()
                 self.ctrl.amax = self.phys.amax() * self.effort * (0.25 if self.gave_up else 1.0)
                 # 보조 밴드: 몸통에 위로 당기는 힘
@@ -1576,6 +1615,7 @@ class World:
                     for s_ in self.active_supports:
                         if self.sup_kind.get(s_) == "contact" and d.eq_active[self.sup_eq[s_]]:
                             d.eq_active[self.sup_eq[s_]] = 0      # 이제부터 발은 접촉·마찰만
+                self.stepper.update(dtc)
                 self._evaluate(dtc)
                 self._tip_check(dtc)
                 self._collapse_check(dtc)

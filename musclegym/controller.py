@@ -83,6 +83,8 @@ class MuscleController:
         self.unilateral = set()           # 바닥을 밀기만 하는 지지 body (수직 반력 하한 0)
         # 발바닥 모서리 점 (body → 국소 좌표 목록): 발 반력을 모서리 점 힘들(각 수직 ≥ 0)로 → 압력중심이 발바닥 안에만 (토크 '접착' 없음)
         self.foot_corners = {}
+        self.support_fmax = {}
+        self.extra_ext = None            # 지지 body → 수직 하중 상한 N (없으면 무제한)
         self.friction_mu = 0.8            # 신발–바닥 마찰계수 (발 모서리 점 힘의 마찰 피라미드). 0 이면 접선은 정규화로만
         # 과제 공간 추종: 몸 무게중심(기구 포함)의 높이를 직접 추종 — 관절마다 따로 추종하면 무거울 때 하강을 제때 못 멈춰 가라앉음.
         # task = (z_ref, vz_ref, az_ref, 발 body 목록) 은 world 가 매 제어 틱 채움. None 이면 끔
@@ -262,6 +264,8 @@ class MuscleController:
             self.M += jp.T @ Ma @ jp
         Mr = T.T @ self.M @ T
         ext = d.qfrc_applied.copy()
+        if self.extra_ext is not None:
+            ext += self.extra_ext             # 계획이 알아야 할 측정 외력 (stepping.py: 아직 바닥에 닿은 스윙발 접촉력 — 발바닥 감각)
         if self.hidden_applied is not None:
             ext -= self.hidden_applied        # 계획이 기대면 안 되는 외력 (어깨 관절와 테두리: 근육이 상완골두를 가운데 두도록 계획)
         te = TENDON_HOOK.get(id(m))
@@ -279,6 +283,7 @@ class MuscleController:
         Js = []
         regz = []
         fz_idx = []                       # 한쪽 방향 지지의 수직 반력 변수 위치
+        fz_body = []                      # 그 변수의 지지 body (support_fmax 상한용)
         Jf = []                           # 힘 기저 (구속 행과 다를 수 있음: 발 = 모서리 점 힘)
         tanw = self.support_tan if len(self.support_tan) == len(self.supports) else [1.0] * len(self.supports)
         for sup, tw in zip(self.supports, tanw):
@@ -310,15 +315,18 @@ class MuscleController:
                             for tdir in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                                 dvec = np.array([mu * tdir[0], mu * tdir[1], 1.0])
                                 fz_idx.append(len(regz))
+                                fz_body.append(b)
                                 Jf.append((dvec @ jc_)[None, :])
                                 regz.append(self.lam_z)
                         else:
                             fz_idx.append(len(regz) + 2)
+                            fz_body.append(b)
                             Jf.append(jc_)
                             regz += [self.lam_z * tw, self.lam_z * tw, self.lam_z]
                     continue
                 if b in self.unilateral:
                     fz_idx.append(len(regz) + 2)          # 용접 지지의 [Fx, Fy, Fz, τ…] 중 Fz (월드 z)
+                    fz_body.append(b)
                 Jf.append(np.vstack([jp, jr])); regz += [self.lam_z * tw, self.lam_z * tw, self.lam_z] + [self.lam_rot] * 3
                 continue
             Jf.append(Js[-1])
@@ -359,15 +367,21 @@ class MuscleController:
                     qd = qd + dq - JW.T @ np.linalg.solve(S, J @ dq)          # 투영 후 무게중심 가속이 정확히 da 만큼 바뀜
                 self.task_err = z_ref - z
             if self.task_h is not None and len(self.task_h_dofs):
-                ref, sup = self.task_h
                 jc = np.zeros((3, m.nv))
                 mujoco.mj_jacSubtreeCom(m, d, jc, self.gm.root_body)
                 Jh = jc[:2] @ T
                 Jh_eff = Jh - (Jh @ JW.T) @ np.linalg.solve(S, J)
-                xy = d.subtree_com[self.gm.root_body][:2] - sup
-                vxy = jc[:2] @ d.qvel
-                e = ref - xy
-                da = self.task_h_kp * e - self.task_h_kd * vxy
+                if len(self.task_h) == 3:
+                    # 수평 무게중심 가속도를 직접 지정 (stepping.py 균형: 포착점 제어로 압력중심을 지지면 안에 둔 가속).
+                    # 관절 추종이 만드는 무게중심 가속(Jh q̈)을 그 값으로 바꿈 — 자세 추종은 나머지 공간에서만
+                    da = np.asarray(self.task_h[2], float) - Jh @ qd
+                    e = np.zeros(2)
+                else:
+                    ref, sup = self.task_h
+                    xy = d.subtree_com[self.gm.root_body][:2] - sup
+                    vxy = jc[:2] @ d.qvel
+                    e = ref - xy
+                    da = self.task_h_kp * e - self.task_h_kd * vxy
                 G = Jh_eff[:, self.task_h_dofs]
                 sub = G.T @ np.linalg.solve(G @ G.T + self.task_damp * np.eye(2), da)
                 dq = np.zeros_like(qd)
@@ -418,6 +432,12 @@ class MuscleController:
         lo[:self.nmus] = 0.0; hi[:self.nmus] = self.amax
         for i in fz_idx:
             lo[self.nmus + i] = 0.0                       # 발이 바닥을 당길 수 없음
+        if self.support_fmax:
+            # 발별 수직 하중 상한 N (stepping.py 체중 이동: 들어 올릴 발의 하중을 계획에서 먼저 0 으로) — 변수마다 똑같이 나눔
+            for b_, fm in self.support_fmax.items():
+                ii = [i for i, bb_ in zip(fz_idx, fz_body) if bb_ == b_]
+                for i in ii:
+                    hi[self.nmus + i] = max(fm, 0.0) / (sc_l * len(ii))
         if self.manual is not None or not self.enabled:
             a_fix = np.clip(self.manual, 0, self.amax) if self.manual is not None else np.zeros(self.nmus)
             lo[:self.nmus] = hi[:self.nmus] = a_fix

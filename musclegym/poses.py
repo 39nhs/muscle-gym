@@ -266,6 +266,10 @@ ACTIVITIES = [
              soft=("elv_angle", "shoulder_rot", "wrist", "wrist_dev", "pro_sup"), desc="악력·승모근 지구력", stars=2, equip="db"),
     # ---- 자유 ----
     Activity("stand", "서 있기 (휴식 자세)", "exercise", ("foot_r", "foot_l"), "floor", [STAND], 3.0, desc="기본 자세"),
+    Activity("march", "제자리 걷기", "exercise", ("foot_r", "foot_l"), "floor", [STAND], 3.0,
+             desc="발 내딛기 반응으로 번갈아 들었다 디딤 (실험적)", target_reps=20),
+    Activity("walk", "걷기", "exercise", ("foot_r", "foot_l"), "floor", [STAND], 3.0,
+             desc="한 걸음 25 cm, 체중 이동 → 스윙 → 착지 반복 (실험적)", target_reps=20),
     Activity("freefall", "지지 없음 (자유 낙하 테스트)", "exercise", (), "none", [STAND], 3.0, desc="디버그용", clearance=0.4),
 ]
 ACT_BY_KEY = {a.key: a for a in ACTIVITIES}

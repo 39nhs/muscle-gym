@@ -336,6 +336,14 @@
 - 조정값: 정지 하중 여유의 결손 문턱 5 Nm, 정강이 탐색 −14 ~ +6° (4° 격자 + 2° 다듬기), 여유 동점(0.01) 이면 원래 자세에 가까운 쪽.
   자전거 역기구학 위치 가중 100 /m (1 mm ≡ 발목 선호 2 rad).
 
+## 균형 반응 (12-11, `stepping.py`)
+- 외삽 무게중심 XCoM = x + v/ω₀, ω₀ = √(g/l); 정적 안정 조건 = XCoM 이 지지면 안, 걸음 위치 = XCoM 바깥 약간: Hof, Gazendam & Sinke 2005 J Biomech 38:1–8; Hof 2008 Hum Mov Sci 27:112–125 (기억 — 이번에 원문 재확인 안 함)
+- 포착점·발산 운동 성분 제어 (p = ξ + k(ξ − ξ_ref), ξ(t) = p + (ξ₀ − p)e^{ω₀t}): Englsberger, Ott & Albu-Schäffer 2015 IEEE T-RO 31:355–368; Pratt et al. 2006 Capture Point (기억)
+- 제자리 회복 가능 영역(무게중심 위치·속도): Pai & Patton 1997 J Biomech 30:347–354 (기억)
+- 보상 걸음 ("change-in-support"): 사람은 제자리 한계 아래에서도 자주 걷고, 큰 밀림에 젊은 사람은 주로 한 걸음, 노인은 여러 걸음: Maki & McIlroy 1997 Phys Ther 77:488–507 (기억); 허리 당기기 걸음 문턱의 위치·속도 경계: Mille et al. 2003 (원문 수치 못 찾음 — [PMC4983630](https://pmc.ncbi.nlm.nih.gov/articles/PMC4983630) 그림이 그 방법을 인용)
+- 걸음 전 예측 자세 조정(APA)이 있으면 발 들기가 빠름: Liu et al. 2003 Neurosci Lett ([요약](https://experts.nau.edu/en/publications/anticipatory-postural-adjustments-and-the-latency-of-compensatory/))
+- 확인 못 함: 젊은 성인 뒤 방향 밀기의 걸음 문턱 힘·발 들기·착지 시각 원문 수치 (검색으로 못 찾음). 조정값: XCoM 여유 4 cm, 감각 지연 0.10 s, 체중 이동 0.2 s · 하중 10 %, 스윙 0.35 s · 이득 400, 옆 여유 6 cm, 발 들기 굽힘 15·35·10°
+
 ## 확인 못 한 것 (조정값)
 - 계획 시계 임계값 (토크 결손 10 → 50 Nm, 진행도 뒤처짐 0.10 → 0.25, 최저 0.2 배속, 멈춤 실패 3 초): 백스쿼트 35–70 kg 와 다른 동작 회귀로 고른 값
 - 견갑흉곽 근육 기시·정지점 (선 자세 해부 위치를 눈으로 정함), 최대 힘, 근섬유 작동 범위 0.8–1.15 L0, 남은 삼각근·극상근 배율 ×1.5 (오버헤드 프레스 20 kg 이 되는 값)
